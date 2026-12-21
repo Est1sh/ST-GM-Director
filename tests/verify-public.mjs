@@ -74,6 +74,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
+    assert.equal(manifest.version, '1.0.1');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -223,6 +224,11 @@ test('index.js regression gates: turn-note survival, debounce, AbortController, 
     assert.equal(idx.includes('接口与规则'), false, 'Stale tab name 接口与规则 leaked in index.js');
     assert.equal(fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8').includes('接口与规则'), false, 'Stale tab name 接口与规则 leaked in README.md');
     assert.equal(fs.readFileSync(path.join(ROOT, 'src/prompt-presets.js'), 'utf8').includes('接口与规则'), false, 'Stale tab name 接口与规则 leaked in prompt-presets.js');
+    // Mobile responsive regression gates (no inline grid-column spans, full 100dvh sheet, no mobile backdrop-filter)
+    assert.equal(/grid-column:\s*span/i.test(idx), false, 'index.js must not use inline grid-column:span (breaks mobile 1-col grid)');
+    assert.equal(/grid-column:\s*span/i.test(fs.readFileSync(path.join(ROOT, 'preview.html'), 'utf8')), false, 'preview.html must not use inline grid-column:span');
+    const css = fs.readFileSync(path.join(ROOT, 'style.css'), 'utf8');
+    assert.ok(css.includes('100dvh') && css.includes('backdrop-filter: none') && css.includes('.st-gmdp-span-2') && css.includes('.st-gmdp-span-3'), 'style.css missing mobile responsive rules');
 });
 
 // 4. Stage A strict & lenient parser + configurable inspection rules

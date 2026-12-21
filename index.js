@@ -1806,7 +1806,7 @@ function mountFloatingModal() {
                                     <label>读取历史楼层数（1~50）</label>
                                     <input type="number" id="st-gmdp-ov-turns" min="1" max="50" value="${cfg.historyTurns}" />
                                 </div>
-                                <div class="st-gmdp-field" style="grid-column:span 2;">
+                                <div class="st-gmdp-field st-gmdp-span-2">
                                     <label>当前生效提示词预设</label>
                                     <select id="st-gmdp-ov-preset">${(cfg.promptPresets || []).map(p => `<option value="${escapeHtml(p.id)}" ${p.id === cfg.activePresetId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}</select>
                                 </div>
@@ -1819,7 +1819,7 @@ function mountFloatingModal() {
                                         <option value="preset_slot" ${cfg.injectPosition === 'preset_slot' ? 'selected' : ''}>预设占位符</option>
                                     </select>
                                 </div>
-                                <div class="st-gmdp-field" style="grid-column:span 3;">
+                                <div class="st-gmdp-field st-gmdp-span-3">
                                     <label>上轮长评（&lt;director_audit&gt;）注入策略（含主模型与 Stage B，均 0 剧透后台底牌）</label>
                                     <select id="st-gmdp-ov-audit-mode">
                                         <option value="auto" ${(cfg.auditFeedbackMode || 'auto') === 'auto' ? 'selected' : ''}>自动红警（默认推荐）：仅 ≤5 分/高风险/连低时发送第 1~3 条诊断</option>
@@ -2060,8 +2060,8 @@ function mountFloatingModal() {
                     <section class="st-gmdp-pane" data-pane="presets">
                         <div class="st-gmdp-card">
                             <div class="st-gmdp-card-head">
-                                <div class="st-gmdp-btn-row" style="flex:1;min-width:220px;">
-                                    <select id="st-gmdp-preset-select" style="flex:1;min-width:200px;padding:6px 10px;border-radius:8px;border:1px solid var(--gmdp-line-strong);background:var(--gmdp-bg-elev);color:var(--gmdp-ink);"></select>
+                                <div class="st-gmdp-btn-row st-gmdp-preset-picker">
+                                    <select id="st-gmdp-preset-select" class="st-gmdp-preset-select"></select>
                                     <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-preset-new">另存副本</button>
                                     <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-preset-export">导出 JSON</button>
                                     <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-preset-import">导入 JSON</button>
@@ -2145,7 +2145,7 @@ function mountFloatingModal() {
                                 </div>
                                 <div class="st-gmdp-field">
                                     <label>温度 / 最大输出 Token / 超时(秒)</label>
-                                    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+                                    <div class="st-gmdp-triple-grid">
                                         <input type="number" id="st-gmdp-temp" min="0" max="2" step="0.05" value="${cfg.temperature}" title="temperature" />
                                         <input type="number" id="st-gmdp-maxtok" min="512" max="128000" step="512" value="${cfg.maxTokens}" title="max_tokens" />
                                         <input type="number" id="st-gmdp-timeout" min="15" max="600" value="${cfg.timeoutSec}" title="超时秒数" />
@@ -2218,7 +2218,7 @@ function mountFloatingModal() {
                                 </div>
                                 <div class="st-gmdp-field">
                                     <label>重试/超时(s)/MaxTok</label>
-                                    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+                                    <div class="st-gmdp-triple-grid">
                                         <input type="number" id="st-gmdp-arch-retry" min="0" max="2" value="${cfg.architectRetryCount}" />
                                         <input type="number" id="st-gmdp-arch-timeout" min="15" max="180" value="${cfg.architectTimeoutSec}" />
                                         <input type="number" id="st-gmdp-arch-maxtok" min="1024" max="32000" step="512" value="${cfg.architectMaxTokens}" />

@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>ST-GM-Director 1:1 全功能交互模拟台</title>
 <link rel="stylesheet" href="./style.css" />
 <style>
@@ -187,7 +187,7 @@
         <button type="button" class="st-gmdp-nav-btn" data-tab="presets">§ 提示词预设 <span class="st-gmdp-nav-tag">可改</span></button>
         <button type="button" class="st-gmdp-nav-btn" data-tab="settings">⚙ 接口与高级</button>
         <button type="button" class="st-gmdp-nav-btn" data-tab="spoiler">⛨ 后台剧透</button>
-        <div class="st-gmdp-rail-foot">v1.0.0 · MIT<br>Est1sh/ST-GM-Director<br>零改酒馆核心 · 自动更新</div>
+        <div class="st-gmdp-rail-foot">v1.0.1 · MIT<br>Est1sh/ST-GM-Director<br>零改酒馆核心 · 自动更新</div>
       </nav>
 
       <main class="st-gmdp-stage">
@@ -250,9 +250,9 @@
               <div class="st-gmdp-field"><label>目标单章最小字数（0=动态）</label><input type="number" value="0" step="100" /></div>
               <div class="st-gmdp-field"><label>目标单章最大字数（0=动态）</label><input type="number" value="0" step="100" /></div>
               <div class="st-gmdp-field"><label>读取历史楼层数（1~50）</label><input type="number" value="10" min="1" max="50" /></div>
-              <div class="st-gmdp-field" style="grid-column:span 2;"><label>当前生效提示词预设</label><select id="pv-ov-preset"><option value="full_serialized">完整剧作版（默认 · 80/20 连载核心 · 全量无损）</option><option value="lite_universal">轻量通用版（省 Token / 短篇 / 任意题材）</option><option value="slice_of_life_sweet">日常微甜慢热（恋爱 / 治愈 / 群像化学反应）</option><option value="dark_realism">暗黑写实高压（权谋 / 悬疑 / 生存博弈）</option></select></div>
+              <div class="st-gmdp-field st-gmdp-span-2"><label>当前生效提示词预设</label><select id="pv-ov-preset"><option value="full_serialized">完整剧作版（默认 · 80/20 连载核心 · 全量无损）</option><option value="lite_universal">轻量通用版（省 Token / 短篇 / 任意题材）</option><option value="slice_of_life_sweet">日常微甜慢热（恋爱 / 治愈 / 群像化学反应）</option><option value="dark_realism">暗黑写实高压（权谋 / 悬疑 / 生存博弈）</option></select></div>
               <div class="st-gmdp-field"><label>注入位置</label><select><option>聊天内 IN_CHAT</option><option>主提示末尾</option><option>最前置</option><option>预设占位符</option></select></div>
-              <div class="st-gmdp-field" style="grid-column:span 3;"><label>上轮长评（&lt;director_audit&gt;）注入策略（含主模型与 Stage B，0 剧透后台底牌）</label><select id="pv-ov-audit-mode"><option value="auto" selected>自动红警（默认推荐）：仅 ≤5 分/高风险/连低时发送第 1~3 条诊断</option><option value="always">每轮始终发送：完整第 1~5 条评价（低分发红警，高分发中性摘要）</option><option value="never">从不发送：省 Token，仅注入 &lt;gm_director&gt;</option></select></div>
+              <div class="st-gmdp-field st-gmdp-span-3"><label>上轮长评（&lt;director_audit&gt;）注入策略（含主模型与 Stage B，0 剧透后台底牌）</label><select id="pv-ov-audit-mode"><option value="auto" selected>自动红警（默认推荐）：仅 ≤5 分/高风险/连低时发送第 1~3 条诊断</option><option value="always">每轮始终发送：完整第 1~5 条评价（低分发红警，高分发中性摘要）</option><option value="never">从不发送：省 Token，仅注入 &lt;gm_director&gt;</option></select></div>
             </div>
           </div>
           <div class="st-gmdp-two-col">
@@ -386,8 +386,8 @@
         <section class="st-gmdp-pane" data-pane="presets">
           <div class="st-gmdp-card">
             <div class="st-gmdp-card-head">
-              <div class="st-gmdp-btn-row" style="flex:1;min-width:220px;">
-                <select id="pv-preset-select" style="flex:1;min-width:220px;padding:6px 10px;border-radius:8px;border:1px solid var(--gmdp-line-strong);background:var(--gmdp-bg-elev);color:var(--gmdp-ink);"></select>
+              <div class="st-gmdp-btn-row st-gmdp-preset-picker">
+                <select id="pv-preset-select" class="st-gmdp-preset-select"></select>
                 <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="pv-preset-new">另存副本</button>
                 <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="pv-preset-export">导出 JSON</button>
                 <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="pv-preset-import">导入 JSON</button>
@@ -469,7 +469,7 @@
               </div>
               <div class="st-gmdp-field">
                 <label>温度 / 最大输出 Token / 超时(秒)</label>
-                <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+                <div class="st-gmdp-triple-grid">
                   <input type="number" id="pv-temp" min="0" max="2" step="0.05" value="0.7" />
                   <input type="number" id="pv-maxtok" min="512" max="128000" step="512" value="12288" />
                   <input type="number" id="pv-timeout" min="15" max="600" value="150" />
@@ -536,7 +536,7 @@
               <div class="st-gmdp-field"><label>细纲覆盖模型（可选）</label><input type="text" placeholder="留空继承配置" /></div>
               <div class="st-gmdp-field">
                 <label>重试/超时(s)/MaxTok</label>
-                <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+                <div class="st-gmdp-triple-grid">
                   <input type="number" value="0" min="0" max="2" />
                   <input type="number" value="60" min="15" max="180" />
                   <input type="number" value="4096" min="1024" max="32000" />
