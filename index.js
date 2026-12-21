@@ -1641,6 +1641,8 @@ function setActiveTab(tab) {
     if (!modalRootEl) return;
     modalRootEl.querySelectorAll('.st-gmdp-nav-btn').forEach(b => b.classList.toggle('is-active', b.dataset.tab === tab));
     modalRootEl.querySelectorAll('.st-gmdp-pane').forEach(p => p.classList.toggle('is-active', p.dataset.pane === tab));
+    const stage = modalRootEl.querySelector('.st-gmdp-stage');
+    if (stage) stage.scrollTop = 0;
     if (tab === 'overview') renderOverviewAndOrb();
     if (tab === 'notes') renderReaderNoteViews();
     if (tab === 'presets') renderPresetsPane();
@@ -1652,6 +1654,9 @@ function openModal(tab = 'overview') {
     modalOpen = true;
     applyThemeClass();
     modalRootEl.classList.remove('is-hidden');
+    if (typeof window !== 'undefined' && (window.scrollY || window.scrollX)) {
+        window.scrollTo(0, 0);
+    }
     setActiveTab(tab);
 }
 
@@ -2119,9 +2124,12 @@ function mountFloatingModal() {
                                     <input type="password" id="st-gmdp-api-key" value="${escapeHtml(prof.apiKey)}" placeholder="sk-..." autocomplete="off" />
                                 </div>
                                 <div class="st-gmdp-field">
-                                    <label>模型名称</label>
+                                    <label>模型名称（可直接手填或点「拉取模型」后下拉选）</label>
                                     <input type="text" id="st-gmdp-model" list="st-gmdp-model-list" value="${escapeHtml(prof.model)}" placeholder="例如：gpt-4.1 / gemini-2.5-pro / deepseek-reasoner" />
                                     <datalist id="st-gmdp-model-list"></datalist>
+                                    <div class="st-gmdp-model-picker-wrap is-hidden" id="st-gmdp-model-picker-wrap">
+                                        <select id="st-gmdp-model-picker" aria-label="选择已拉取模型"></select>
+                                    </div>
                                 </div>
                                 <div class="st-gmdp-field">
                                     <label>请求通道</label>
@@ -2162,6 +2170,9 @@ function mountFloatingModal() {
                                 <div class="st-gmdp-field">
                                     <label>额外请求体 JSON（可选）</label>
                                     <input type="text" id="st-gmdp-extra-body" value="${escapeHtml(prof.extraBodyJson || '')}" placeholder='{"top_p":0.9}' />
+                                </div>
+                                <div class="st-gmdp-field st-gmdp-field-full">
+                                    <div class="st-gmdp-inline-status is-hidden" id="st-gmdp-pull-status"></div>
                                 </div>
                             </div>
                         </div>
@@ -2215,6 +2226,9 @@ function mountFloatingModal() {
                                 <div class="st-gmdp-field">
                                     <label>细纲覆盖模型（可选）</label>
                                     <input type="text" id="st-gmdp-arch-model" list="st-gmdp-model-list" value="${escapeHtml(cfg.architectModel || '')}" placeholder="留空继承配置" />
+                                    <div class="st-gmdp-model-picker-wrap is-hidden" id="st-gmdp-arch-model-picker-wrap">
+                                        <select id="st-gmdp-arch-model-picker" aria-label="选择细纲模型"></select>
+                                    </div>
                                 </div>
                                 <div class="st-gmdp-field">
                                     <label>重试/超时(s)/MaxTok</label>
@@ -2338,7 +2352,14 @@ function mountFloatingModal() {
     bd.querySelector('#st-gmdp-ov-guide')?.addEventListener('click', () => setActiveTab('guide'));
     bd.querySelector('#st-gmdp-settings-glossary')?.addEventListener('click', () => {
         setActiveTab('guide');
-        bd.querySelector('#st-gmdp-guide-glossary')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const stage = bd.querySelector('.st-gmdp-stage');
+        const target = bd.querySelector('#st-gmdp-guide-glossary');
+        if (stage && target) {
+            requestAnimationFrame(() => {
+                const top = Math.max(0, target.getBoundingClientRect().top - stage.getBoundingClientRect().top + stage.scrollTop - 10);
+                stage.scrollTo({ top, behavior: 'smooth' });
+            });
+        }
     });
     bd.querySelector('#st-gmdp-onb-guide')?.addEventListener('click', () => setActiveTab('guide'));
     bd.querySelector('#st-gmdp-onb-step1')?.addEventListener('click', () => { setActiveTab('settings'); bd.querySelector('#st-gmdp-api-url')?.focus(); });
@@ -2470,37 +2491,119 @@ function mountFloatingModal() {
     bindProfField('#st-gmdp-extra-headers', 'extraHeadersJson', v => String(v || '').trim());
     bindProfField('#st-gmdp-extra-body', 'extraBodyJson', v => String(v || '').trim());
 
-    bd.querySelector('#st-gmdp-pull-models')?.addEventListener('click', async () => {
+    const syncLiveProfileFromDom = () => {
         const s = getSettings();
         const p = resolveApiProfile(s, s.activeProfileId);
+        const urlEl = bd.querySelector('#st-gmdp-api-url');
+        const keyEl = bd.querySelector('#st-gmdp-api-key');
+        const modEl = bd.querySelector('#st-gmdp-model');
+        const trEl = bd.querySelector('#st-gmdp-transport');
+        const efEl = bd.querySelector('#st-gmdp-effort');
+        const ehEl = bd.querySelector('#st-gmdp-extra-headers');
+        const ebEl = bd.querySelector('#st-gmdp-extra-body');
+        if (urlEl) p.apiUrl = normalizeBaseUrl(urlEl.value);
+        if (keyEl) p.apiKey = String(keyEl.value || '');
+        if (modEl) p.model = String(modEl.value || '').trim();
+        if (trEl) p.transport = trEl.value === 'direct' ? 'direct' : 'proxy';
+        if (efEl) p.reasoningEffort = String(efEl.value || 'off');
+        if (ehEl) p.extraHeadersJson = String(ehEl.value || '').trim();
+        if (ebEl) p.extraBodyJson = String(ebEl.value || '').trim();
+        saveSettings();
+        return { s, p };
+    };
+    const renderModelPickers = (models = cachedModels) => {
+        const s = getSettings();
+        const p = resolveApiProfile(s, s.activeProfileId);
+        const dl = bd.querySelector('#st-gmdp-model-list');
+        if (dl) dl.innerHTML = models.map(m => `<option value="${escapeHtml(m)}"></option>`).join('');
+        const mainWrap = bd.querySelector('#st-gmdp-model-picker-wrap');
+        const mainSel = bd.querySelector('#st-gmdp-model-picker');
+        if (mainWrap && mainSel) {
+            if (models.length > 0) {
+                mainSel.innerHTML = `<option value="">— 已拉取 ${models.length} 个模型，点击选择 —</option>`
+                    + models.map(m => `<option value="${escapeHtml(m)}" ${m === p.model ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('');
+                mainWrap.classList.remove('is-hidden');
+            } else {
+                mainWrap.classList.add('is-hidden');
+            }
+        }
+        const archWrap = bd.querySelector('#st-gmdp-arch-model-picker-wrap');
+        const archSel = bd.querySelector('#st-gmdp-arch-model-picker');
+        if (archWrap && archSel) {
+            if (models.length > 0) {
+                archSel.innerHTML = `<option value="">— 留空继承主配置（或选模型）—</option>`
+                    + models.map(m => `<option value="${escapeHtml(m)}" ${m === s.architectModel ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('');
+                archWrap.classList.remove('is-hidden');
+            } else {
+                archWrap.classList.add('is-hidden');
+            }
+        }
+    };
+    const setPullStatus = (cls, msg) => {
+        const el = bd.querySelector('#st-gmdp-pull-status');
+        if (!el) return;
+        el.className = `st-gmdp-inline-status ${cls || ''}`;
+        el.textContent = msg || '';
+        if (!msg) el.classList.add('is-hidden');
+    };
+    bd.querySelector('#st-gmdp-model-picker')?.addEventListener('change', e => {
+        const val = String(e.target.value || '').trim();
+        if (!val) return;
+        const s = getSettings();
+        const p = resolveApiProfile(s, s.activeProfileId);
+        p.model = val;
+        const inp = bd.querySelector('#st-gmdp-model');
+        if (inp) inp.value = val;
+        saveSettings();
+        renderProfileEditorFields();
+        renderOverviewAndOrb();
+    });
+    bd.querySelector('#st-gmdp-arch-model-picker')?.addEventListener('change', e => {
+        const val = String(e.target.value || '').trim();
+        const s = getSettings();
+        s.architectModel = val;
+        const inp = bd.querySelector('#st-gmdp-arch-model');
+        if (inp) inp.value = val;
+        saveSettings();
+    });
+    if (cachedModels.length > 0) renderModelPickers(cachedModels);
+
+    bd.querySelector('#st-gmdp-pull-models')?.addEventListener('click', async () => {
+        const { p } = syncLiveProfileFromDom();
         setStatus('running', '拉取模型中…');
+        setPullStatus('', '正在拉取模型列表…');
         try {
             cachedModels = await fetchDirectorModels({
                 apiUrl: p.apiUrl, apiKey: p.apiKey, transport: p.transport, extraHeadersJson: p.extraHeadersJson,
                 getRequestHeaders: getContext()?.getRequestHeaders,
             });
-            const dl = bd.querySelector('#st-gmdp-model-list');
-            if (dl) dl.innerHTML = cachedModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('');
+            renderModelPickers(cachedModels);
             setStatus('idle', `已拉取 ${cachedModels.length} 个模型`);
-            showTopToast('ready', `已拉取 ${cachedModels.length} 个模型`, '点击模型输入框即可选择', { autoHideMs: 2800 });
+            setPullStatus('is-ok', `✓ 已拉取 ${cachedModels.length} 个模型，请在上方「模型名称」下方下拉框直接选择。`);
+            showTopToast('ready', `已拉取 ${cachedModels.length} 个模型`, '已展开下方模型下拉框（手机/电脑直接点选）', { autoHideMs: 3200 });
         } catch (err) {
-            setStatus('error', '拉取失败', { error: err?.message || String(err) });
-            showTopToast('error', '拉取模型失败', String(err?.message || err).slice(0, 68), { autoHideMs: 5000 });
+            const msg = String(err?.message || err);
+            setStatus('error', '拉取失败', { error: msg });
+            setPullStatus('is-err', `✗ 拉取失败：${msg.slice(0, 140)}`);
+            showTopToast('error', '拉取模型失败', msg.slice(0, 68), { autoHideMs: 5000 });
         }
     });
     bd.querySelector('#st-gmdp-test-api')?.addEventListener('click', async () => {
-        const s = getSettings();
-        const p = resolveApiProfile(s, s.activeProfileId);
+        const { p } = syncLiveProfileFromDom();
         showTopToast('running', '正在测试 API 连接…', `${p.model || '未填模型'}`, {});
+        setPullStatus('', `正在测试连接：${p.model || '未填模型'}…`);
         try {
             const r = await testDirectorConnection({ ...p, timeoutSec: 25 }, { getRequestHeaders: getContext()?.getRequestHeaders });
             lastApiTestOk = true;
             renderOverviewAndOrb();
+            setPullStatus('is-ok', `✓ 连接成功（${(r.latencyMs / 1000).toFixed(2)}s）：${r.replyPreview || 'OK'}`);
             showTopToast('ready', `连接成功 · ${(r.latencyMs / 1000).toFixed(2)}s`, r.replyPreview || 'OK', { autoHideMs: 4000 });
         } catch (err) {
+            const msg = String(err?.message || err);
             lastApiTestOk = false;
             renderOverviewAndOrb();
-            showTopToast('error', '连接测试失败', String(err?.message || err).slice(0, 80), { autoHideMs: 6000 });
+            setPullStatus('is-err', `✗ 连接测试失败：${msg.slice(0, 140)}`);
+            showTopToast('error', '连接测试失败', msg.slice(0, 80), { autoHideMs: 6000 });
         }
     });
 

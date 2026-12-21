@@ -74,7 +74,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.0.1');
+    assert.equal(manifest.version, '1.0.2');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -229,6 +229,10 @@ test('index.js regression gates: turn-note survival, debounce, AbortController, 
     assert.equal(/grid-column:\s*span/i.test(fs.readFileSync(path.join(ROOT, 'preview.html'), 'utf8')), false, 'preview.html must not use inline grid-column:span');
     const css = fs.readFileSync(path.join(ROOT, 'style.css'), 'utf8');
     assert.ok(css.includes('100dvh') && css.includes('backdrop-filter: none') && css.includes('.st-gmdp-span-2') && css.includes('.st-gmdp-span-3'), 'style.css missing mobile responsive rules');
+    // v1.0.2 mobile model-picker & scrollIntoView regression gates
+    assert.equal(idx.includes('scrollIntoView('), false, 'index.js must NOT call scrollIntoView() inside ST modal (shifts outer hidden viewport)');
+    assert.ok(idx.includes('id="st-gmdp-model-picker"'), 'index.js must render a real <select> model picker for mobile browsers');
+    assert.ok(css.includes('.st-gmdp-stage code'), 'style.css must scope <code> styles against host theme borders');
 });
 
 // 4. Stage A strict & lenient parser + configurable inspection rules

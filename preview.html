@@ -187,7 +187,7 @@
         <button type="button" class="st-gmdp-nav-btn" data-tab="presets">§ 提示词预设 <span class="st-gmdp-nav-tag">可改</span></button>
         <button type="button" class="st-gmdp-nav-btn" data-tab="settings">⚙ 接口与高级</button>
         <button type="button" class="st-gmdp-nav-btn" data-tab="spoiler">⛨ 后台剧透</button>
-        <div class="st-gmdp-rail-foot">v1.0.1 · MIT<br>Est1sh/ST-GM-Director<br>零改酒馆核心 · 自动更新</div>
+        <div class="st-gmdp-rail-foot">v1.0.2 · MIT<br>Est1sh/ST-GM-Director<br>零改酒馆核心 · 自动更新</div>
       </nav>
 
       <main class="st-gmdp-stage">
@@ -446,6 +446,9 @@
                 <label>模型名称</label>
                 <input type="text" id="pv-model" list="pv-model-list" placeholder="例如：gpt-4.1 / gemini-2.5-pro / deepseek-reasoner" />
                 <datalist id="pv-model-list"></datalist>
+                <div class="st-gmdp-model-picker-wrap is-hidden" id="pv-model-picker-wrap">
+                  <select id="pv-model-picker" aria-label="选择已拉取模型"></select>
+                </div>
               </div>
               <div class="st-gmdp-field">
                 <label>请求通道</label>
@@ -1067,8 +1070,19 @@ bindProf('pv-prof-name','name'); bindProf('pv-api-url','apiUrl'); bindProf('pv-a
 bindProf('pv-model','model'); bindProf('pv-transport','transport'); bindProf('pv-effort','reasoningEffort');
 bindProf('pv-extra-headers','extraHeadersJson'); bindProf('pv-extra-body','extraBodyJson');
 document.getElementById('pv-pull-models').addEventListener('click', () => {
-  document.getElementById('pv-model-list').innerHTML = ['gpt-4.1','gpt-4.1-mini','gemini-2.5-pro','gemini-2.5-flash','claude-sonnet-4','deepseek-reasoner'].map(m => '<option value="' + m + '"></option>').join('');
-  showToast('ready', '已拉取 6 个模拟模型', '点击模型输入框即可下拉选择', { autoHideMs: 3000 });
+  const models = ['gpt-4.1','gpt-4.1-mini','gemini-2.5-pro','gemini-2.5-flash','claude-sonnet-4','deepseek-reasoner'];
+  document.getElementById('pv-model-list').innerHTML = models.map(m => '<option value="' + m + '"></option>').join('');
+  const wrap = document.getElementById('pv-model-picker-wrap');
+  const sel = document.getElementById('pv-model-picker');
+  sel.innerHTML = '<option value="">— 已拉取 ' + models.length + ' 个模型，点击选择 —</option>' + models.map(m => '<option value="' + m + '">' + m + '</option>').join('');
+  wrap.classList.remove('is-hidden');
+  showToast('ready', '已拉取 6 个模拟模型', '已展开下方模型下拉框（手机/电脑直接点选）', { autoHideMs: 3000 });
+});
+document.getElementById('pv-model-picker')?.addEventListener('change', e => {
+  if (!e.target.value) return;
+  document.getElementById('pv-model').value = e.target.value;
+  activeProf().model = e.target.value;
+  renderProfiles();
 });
 document.getElementById('pv-test-api').addEventListener('click', () => {
   showToast('running', '正在测试连接…', activeProf().model || '未填模型');
