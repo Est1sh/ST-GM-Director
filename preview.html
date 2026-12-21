@@ -187,7 +187,7 @@
         <button type="button" class="st-gmdp-nav-btn" data-tab="presets">§ 提示词预设 <span class="st-gmdp-nav-tag">可改</span></button>
         <button type="button" class="st-gmdp-nav-btn" data-tab="settings">⚙ 接口与高级</button>
         <button type="button" class="st-gmdp-nav-btn" data-tab="spoiler">⛨ 后台剧透</button>
-        <div class="st-gmdp-rail-foot">v1.0.2 · MIT<br>Est1sh/ST-GM-Director<br>零改酒馆核心 · 自动更新</div>
+        <div class="st-gmdp-rail-foot">v1.0.3 · MIT<br>Est1sh/ST-GM-Director<br>零改酒馆核心 · 自动更新</div>
       </nav>
 
       <main class="st-gmdp-stage">
@@ -1009,7 +1009,7 @@ const pvCopyDiag = () => {
   const p = activePreset();
   const report = JSON.stringify({
     format: 'st-gm-director-diagnostics',
-    version: '1.0.0-preview',
+    version: '1.0.3-preview',
     privacyNote: '不含任何 API Key、自定义请求头密钥、正文、导演笔记、细纲或读者留言原文。',
     preset: { id: p.id, stageAChars: assemble(p, 'stageA').length, stageBChars: assemble(p, 'stageB').length },
     readerNote: { effectiveWeight: state.weight, effectiveScope: state.scope, effectiveEnabled: document.getElementById('pv-note-enable').checked },
@@ -1094,7 +1094,7 @@ document.getElementById('pv-export-cfg').addEventListener('click', () => {
 });
 document.getElementById('pv-reset-pos').addEventListener('click', () => {
   orbWrapEl.style.left=''; orbWrapEl.style.top=''; orbWrapEl.style.right='20px'; orbWrapEl.style.bottom='148px';
-  stickyEl.style.left=''; stickyEl.style.top=''; stickyEl.style.right='92px'; stickyEl.style.bottom='148px';
+  stickyEl.style.left=''; stickyEl.style.top=''; stickyEl.style.right='24px'; stickyEl.style.bottom='224px';
   showToast('ready', '已重置悬浮球与便签位置', '', { autoHideMs: 2000 });
 });
 document.getElementById('pv-show-orb').addEventListener('change', e => orbWrapEl.classList.toggle('is-hidden', !e.target.checked));

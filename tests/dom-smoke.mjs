@@ -1,0 +1,606 @@
+/**
+ * Zero-dependency real-DOM smoke & runtime integration test for ST-GM-Director (Public).
+ *
+ * Mounts the REAL `index.js` + `src/` inside a temporary SillyTavern-like folder layout
+ * so relative host imports (`../../../extensions.js`, `../../../../script.js`) resolve
+ * naturally without modifying any production source file.
+ *
+ * Exercises initExtension(), mountFloatingModal(), mountStickyNote(), mountFloatingOrb(),
+ * and clicks through every core control (catches TDZ crashes, dead listeners, bad selectors,
+ * cross-chat debounce leaks, model-picker wiring, temperature=0, import hardening, etc.).
+ *
+ * Run with: node tests/dom-smoke.mjs
+ */
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+
+function decodeEntities(str) {
+    return String(str ?? '')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&amp;/g, '&');
+}
+
+function camelKey(attr) {
+    return attr.replace(/^data-/, '').replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+}
+
+function matchesSimple(el, sel) {
+    if (!el || el.nodeType !== 1) return false;
+    let rem = sel.trim();
+    if (!rem) return false;
+    // Attribute selectors
+    const attrRe = /\[([a-zA-Z0-9_-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g;
+    let m;
+    while ((m = attrRe.exec(rem)) !== null) {
+        const name = m[1];
+        const expected = m[2] ?? m[3] ?? m[4];
+        if (!el.hasAttribute(name)) return false;
+        if (expected !== undefined && el.getAttribute(name) !== expected) return false;
+    }
+    rem = rem.replace(attrRe, '');
+    // IDs
+    const idRe = /#([a-zA-Z0-9_-]+)/g;
+    while ((m = idRe.exec(rem)) !== null) {
+        if (el.id !== m[1]) return false;
+    }
+    rem = rem.replace(idRe, '');
+    // Classes
+    const clsRe = /\.([a-zA-Z0-9_-]+)/g;
+    while ((m = clsRe.exec(rem)) !== null) {
+        if (!el.classList.contains(m[1])) return false;
+    }
+    rem = rem.replace(clsRe, '').trim();
+    // Tag
+    if (rem && rem !== '*' && el.tagName.toLowerCase() !== rem.toLowerCase()) return false;
+    return true;
+}
+
+function matchesSelector(el, selector) {
+    return String(selector).split(',').some(branch => {
+        const parts = branch.trim().split(/\s+/).filter(Boolean);
+        if (parts.length === 0) return false;
+        let cur = el;
+        if (!matchesSimple(cur, parts[parts.length - 1])) return false;
+        for (let i = parts.length - 2; i >= 0; i--) {
+            let p = cur.parentNode;
+            while (p && p.nodeType === 1 && !matchesSimple(p, parts[i])) p = p.parentNode;
+            if (!p || p.nodeType !== 1) return false;
+            cur = p;
+        }
+        return true;
+    });
+}
+
+class MiniClassList {
+    constructor(el) { this._el = el; }
+    _set() {
+        return new Set(String(this._el._attrs.get('class') || '').split(/\s+/).filter(Boolean));
+    }
+    _save(set) {
+        this._el._attrs.set('class', [...set].join(' '));
+    }
+    add(...names) { const s = this._set(); for (const n of names) if (n) s.add(n); this._save(s); }
+    remove(...names) { const s = this._set(); for (const n of names) s.delete(n); this._save(s); }
+    contains(name) { return this._set().has(name); }
+    toggle(name, force) {
+        const s = this._set();
+        const shouldHave = force !== undefined ? Boolean(force) : !s.has(name);
+        if (shouldHave) s.add(name); else s.delete(name);
+        this._save(s);
+        return shouldHave;
+    }
+}
+
+class MiniNode {
+    constructor(nodeType, doc) {
+        this.nodeType = nodeType;
+        this.ownerDocument = doc;
+        this.parentNode = null;
+        this.childNodes = [];
+    }
+    appendChild(child) {
+        if (!child) return child;
+        if (child.parentNode) child.remove();
+        child.parentNode = this;
+        this.childNodes.push(child);
+        return child;
+    }
+    remove() {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.childNodes.indexOf(this);
+        if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+        this.parentNode = null;
+    }
+    get textContent() {
+        if (this.nodeType === 3) return this._text;
+        return this.childNodes.map(c => c.textContent).join('');
+    }
+    set textContent(v) {
+        if (this.nodeType === 3) { this._text = String(v ?? ''); return; }
+        this.childNodes = [];
+        if (v !== '' && v !== null && v !== undefined) {
+            const t = new MiniNode(3, this.ownerDocument);
+            t._text = String(v);
+            this.appendChild(t);
+        }
+    }
+}
+
+function parseHtmlInto(parent, html) {
+    const doc = parent.ownerDocument;
+    const stack = [parent];
+    const tokenRe = /<!--[\s\S]*?-->|<\/([a-zA-Z0-9-]+)\s*>|<([a-zA-Z0-9-]+)((?:\s+[^<>/"'=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*(\/?)>|([^<]+)/g;
+    let m;
+    while ((m = tokenRe.exec(html)) !== null) {
+        const cur = stack[stack.length - 1];
+        if (m[0].startsWith('<!--')) continue;
+        if (m[1]) {
+            const closeTag = m[1].toLowerCase();
+            for (let i = stack.length - 1; i > 0; i--) {
+                if (stack[i].tagName.toLowerCase() === closeTag) {
+                    stack.length = i;
+                    break;
+                }
+            }
+            continue;
+        }
+        if (m[2]) {
+            const tag = m[2].toLowerCase();
+            const el = doc.createElement(tag);
+            const attrStr = m[3] || '';
+            const aRe = /([a-zA-Z0-9_:@.-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+            let am;
+            while ((am = aRe.exec(attrStr)) !== null) {
+                const name = am[1].toLowerCase();
+                const val = decodeEntities(am[2] ?? am[3] ?? am[4] ?? '');
+                el.setAttribute(name, val);
+            }
+            cur.appendChild(el);
+            if (!m[4] && !VOID_TAGS.has(tag)) stack.push(el);
+            continue;
+        }
+        if (m[5]) {
+            const t = new MiniNode(3, doc);
+            t._text = decodeEntities(m[5]);
+            cur.appendChild(t);
+        }
+    }
+}
+
+class MiniElement extends MiniNode {
+    constructor(tagName, doc) {
+        super(1, doc);
+        this.tagName = String(tagName).toUpperCase();
+        this._attrs = new Map();
+        this._listeners = new Map();
+        this.classList = new MiniClassList(this);
+        this.style = {
+            setProperty(k, v) { this[k] = v; },
+            getPropertyValue(k) { return this[k] || ''; },
+            removeProperty(k) { delete this[k]; },
+        };
+        this._value = undefined;
+        this._checked = undefined;
+        this._files = [];
+        this.scrollTop = 0;
+        this.scrollHeight = 1000;
+        this.dataset = new Proxy({}, {
+            get: (_, prop) => {
+                const kebab = String(prop).replace(/[A-Z]/g, c => `-${c.toLowerCase()}`);
+                return this._attrs.get(`data-${kebab}`);
+            },
+            set: (_, prop, val) => {
+                const kebab = String(prop).replace(/[A-Z]/g, c => `-${c.toLowerCase()}`);
+                this._attrs.set(`data-${kebab}`, String(val));
+                return true;
+            },
+        });
+    }
+    get id() { return this._attrs.get('id') || ''; }
+    set id(v) { this._attrs.set('id', String(v)); }
+    get className() { return this._attrs.get('class') || ''; }
+    set className(v) { this._attrs.set('class', String(v ?? '')); }
+    get value() {
+        if (this._value !== undefined) return this._value;
+        if (this.tagName === 'SELECT') {
+            const opts = this.querySelectorAll('option');
+            const sel = opts.find(o => o.hasAttribute('selected')) || opts[0];
+            return sel ? (sel._attrs.get('value') ?? sel.textContent) : '';
+        }
+        return this._attrs.get('value') ?? '';
+    }
+    set value(v) { this._value = String(v ?? ''); this._attrs.set('value', this._value); }
+    get checked() { return this._checked !== undefined ? this._checked : this._attrs.has('checked'); }
+    set checked(v) { this._checked = Boolean(v); if (this._checked) this._attrs.set('checked', ''); else this._attrs.delete('checked'); }
+    get files() { return this._files; }
+    set files(v) { this._files = Array.isArray(v) ? v : []; }
+    get options() { return this.querySelectorAll('option'); }
+    get children() { return this.childNodes.filter(c => c.nodeType === 1); }
+    get innerHTML() { return this.textContent; }
+    set innerHTML(html) {
+        this.childNodes = [];
+        if (html) parseHtmlInto(this, String(html));
+    }
+    hasAttribute(n) { return this._attrs.has(String(n).toLowerCase()); }
+    getAttribute(n) { return this._attrs.get(String(n).toLowerCase()) ?? null; }
+    setAttribute(n, v) {
+        const k = String(n).toLowerCase();
+        this._attrs.set(k, String(v ?? ''));
+        if (k === 'value') this._value = String(v ?? '');
+        if (k === 'checked') this._checked = true;
+    }
+    removeAttribute(n) {
+        const k = String(n).toLowerCase();
+        this._attrs.delete(k);
+        if (k === 'checked') this._checked = false;
+    }
+    addEventListener(type, fn, opts) {
+        if (typeof fn !== 'function') return;
+        const arr = this._listeners.get(type) || [];
+        const entry = { fn, once: Boolean(opts?.once) };
+        arr.push(entry);
+        this._listeners.set(type, arr);
+        if (opts?.signal) {
+            opts.signal.addEventListener('abort', () => {
+                const list = this._listeners.get(type) || [];
+                const idx = list.indexOf(entry);
+                if (idx >= 0) list.splice(idx, 1);
+            }, { once: true });
+        }
+    }
+    dispatchEvent(evt) {
+        const event = evt || { type: '' };
+        if (!event.target) event.target = this;
+        let stopped = false;
+        event.stopPropagation = () => { stopped = true; };
+        event.preventDefault = () => {};
+        let cur = this;
+        while (cur && cur.nodeType === 1) {
+            const list = [...(cur._listeners.get(event.type) || [])];
+            for (const entry of list) {
+                if (entry.once) {
+                    const orig = cur._listeners.get(event.type);
+                    const i = orig.indexOf(entry);
+                    if (i >= 0) orig.splice(i, 1);
+                }
+                entry.fn.call(cur, event);
+            }
+            if (stopped || !event.bubbles) break;
+            cur = cur.parentNode;
+        }
+        return true;
+    }
+    click() {
+        if (this.tagName === 'INPUT' && this.getAttribute('type') === 'checkbox') {
+            this.checked = !this.checked;
+            this.dispatchEvent({ type: 'change', bubbles: true, target: this });
+        }
+        this.dispatchEvent({ type: 'click', bubbles: true, target: this });
+    }
+    focus() {}
+    scrollTo() {}
+    setPointerCapture() {}
+    releasePointerCapture() {}
+    getBoundingClientRect() { return { left: 20, top: 20, right: 80, bottom: 80, width: 60, height: 60 }; }
+    closest(sel) {
+        let cur = this;
+        while (cur && cur.nodeType === 1) {
+            if (matchesSelector(cur, sel)) return cur;
+            cur = cur.parentNode;
+        }
+        return null;
+    }
+    querySelectorAll(sel) {
+        const out = [];
+        const walk = node => {
+            for (const c of node.childNodes) {
+                if (c.nodeType === 1) {
+                    if (matchesSelector(c, sel)) out.push(c);
+                    walk(c);
+                }
+            }
+        };
+        walk(this);
+        return out;
+    }
+    querySelector(sel) {
+        return this.querySelectorAll(sel)[0] || null;
+    }
+}
+
+class MiniDocument {
+    constructor() {
+        this.nodeType = 9;
+        this.readyState = 'complete';
+        this._listeners = new Map();
+        this.documentElement = new MiniElement('html', this);
+        this.head = new MiniElement('head', this);
+        this.body = new MiniElement('body', this);
+        this.documentElement.appendChild(this.head);
+        this.documentElement.appendChild(this.body);
+    }
+    createElement(tag) { return new MiniElement(tag, this); }
+    createTextNode(text) { const n = new MiniNode(3, this); n._text = String(text ?? ''); return n; }
+    getElementById(id) { return this.documentElement.querySelector(`#${id}`); }
+    querySelector(sel) { return this.documentElement.querySelector(sel); }
+    querySelectorAll(sel) { return this.documentElement.querySelectorAll(sel); }
+    addEventListener(type, fn, opts) {
+        const arr = this._listeners.get(type) || [];
+        arr.push({ fn, once: Boolean(opts?.once) });
+        this._listeners.set(type, arr);
+    }
+    dispatchEvent(evt) {
+        const list = [...(this._listeners.get(evt.type) || [])];
+        for (const entry of list) entry.fn(evt);
+    }
+}
+
+function copyDirRecursive(src, dst) {
+    fs.mkdirSync(dst, { recursive: true });
+    for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+        const s = path.join(src, entry.name);
+        const d = path.join(dst, entry.name);
+        if (entry.isDirectory()) copyDirRecursive(s, d);
+        else fs.copyFileSync(s, d);
+    }
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function main() {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'st-gmdp-smoke-'));
+    try {
+        const extDir = path.join(tmpBase, 'public', 'scripts', 'extensions', 'third-party', 'ST-GM-Director');
+        fs.mkdirSync(extDir, { recursive: true });
+        fs.copyFileSync(path.join(ROOT, 'index.js'), path.join(extDir, 'index.js'));
+        copyDirRecursive(path.join(ROOT, 'src'), path.join(extDir, 'src'));
+
+        // Mock SillyTavern host modules at exact relative import paths
+        const listeners = new Map();
+        const eventSource = {
+            on(name, fn) {
+                const arr = listeners.get(name) || [];
+                arr.push(fn);
+                listeners.set(name, arr);
+            },
+            emit(name, ...args) {
+                for (const fn of (listeners.get(name) || [])) fn(...args);
+            },
+        };
+        const chatMetaA = {};
+        const chatMetaB = {};
+        let currentChatId = 'chat-A';
+        const extensionSettings = {};
+        const extensionPrompts = new Map();
+        const ctx = {
+            get chatId() { return currentChatId; },
+            get chatMetadata() { return currentChatId === 'chat-A' ? chatMetaA : chatMetaB; },
+            chat: [
+                { is_user: false, mes: '开场白' },
+                { is_user: true, mes: '继续' },
+                { is_user: false, mes: '第一章正文足够长，用于验证真实 index.js DOM 集成与评分渲染。'.repeat(6) },
+            ],
+            characters: [{ name: '测试卡', avatar: 'test.png', description: '世界观' }],
+            characterId: 0,
+            name1: 'User',
+            name2: 'Host',
+            extensionSettings,
+            eventSource,
+            eventTypes: {
+                MESSAGE_RECEIVED: 'MESSAGE_RECEIVED',
+                GENERATION_STARTED: 'GENERATION_STARTED',
+                CHAT_COMPLETION_SETTINGS_READY: 'CHAT_COMPLETION_SETTINGS_READY',
+                GENERATION_STOPPED: 'GENERATION_STOPPED',
+                CHAT_CHANGED: 'CHAT_CHANGED',
+                MESSAGE_SWIPED: 'MESSAGE_SWIPED',
+                MESSAGE_SWIPE_DELETED: 'MESSAGE_SWIPE_DELETED',
+                MESSAGE_DELETED: 'MESSAGE_DELETED',
+                MESSAGE_EDITED: 'MESSAGE_EDITED',
+            },
+            setExtensionPrompt(key, val, pos, depth, scan, role) {
+                extensionPrompts.set(key, { val, pos, depth, scan, role });
+            },
+            saveSettingsDebounced() {},
+            async saveMetadata() {},
+            getRequestHeaders() { return { 'Content-Type': 'application/json' }; },
+            substituteParams(s) { return s; },
+        };
+        globalThis.__mockStContext = ctx;
+        globalThis.__mockEventSource = eventSource;
+        globalThis.__setMockChatId = id => { currentChatId = id; };
+
+        fs.writeFileSync(
+            path.join(tmpBase, 'public', 'scripts', 'extensions.js'),
+            'export function getContext() { return globalThis.__mockStContext; }\n',
+            'utf8',
+        );
+        fs.writeFileSync(
+            path.join(tmpBase, 'public', 'script.js'),
+            'export const extension_prompt_types = { NONE: -1, IN_PROMPT: 0, IN_CHAT: 1, BEFORE_PROMPT: 2 };\nexport const extension_prompt_roles = { SYSTEM: 0, USER: 1, ASSISTANT: 2 };\n',
+            'utf8',
+        );
+
+        // Setup DOM + globals
+        const doc = new MiniDocument();
+        const extSettingsEl = doc.createElement('div'); extSettingsEl.id = 'extensions_settings2';
+        const extMenuEl = doc.createElement('div'); extMenuEl.id = 'extensionsMenu';
+        doc.body.appendChild(extSettingsEl);
+        doc.body.appendChild(extMenuEl);
+
+        const winListeners = new Map();
+        const mockWin = {
+            innerWidth: 390,
+            innerHeight: 844,
+            scrollX: 0,
+            scrollY: 0,
+            scrollTo() { throw new Error('scrollTo must not be called by plugin'); },
+            addEventListener(type, fn, opts) {
+                const arr = winListeners.get(type) || [];
+                const entry = { fn };
+                arr.push(entry);
+                winListeners.set(type, arr);
+                if (opts?.signal) {
+                    opts.signal.addEventListener('abort', () => {
+                        const i = arr.indexOf(entry);
+                        if (i >= 0) arr.splice(i, 1);
+                    }, { once: true });
+                }
+            },
+            dispatchEvent(evt) {
+                for (const e of [...(winListeners.get(evt.type) || [])]) e.fn(evt);
+            },
+        };
+        globalThis.document = doc;
+        globalThis.window = mockWin;
+        globalThis.requestAnimationFrame = fn => fn();
+        globalThis.URL = globalThis.URL || URL;
+        globalThis.fetch = async (url, init) => {
+            if (String(url).includes('/status')) {
+                return {
+                    ok: true,
+                    status: 200,
+                    async text() {
+                        return JSON.stringify({ data: [{ id: 'gpt-4.1' }, { id: 'gemini-2.5-pro' }] });
+                    },
+                    async json() {
+                        return { data: [{ id: 'gpt-4.1' }, { id: 'gemini-2.5-pro' }] };
+                    },
+                };
+            }
+            if (String(url).includes('/generate')) {
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: { get: () => 'application/json' },
+                    async text() {
+                        return JSON.stringify({ choices: [{ message: { content: 'OK' } }] });
+                    },
+                    async json() {
+                        return { choices: [{ message: { content: 'OK' } }] };
+                    },
+                };
+            }
+            throw new Error(`Unexpected fetch: ${url} ${init?.method}`);
+        };
+
+        // Import REAL index.js!
+        await import(pathToFileURL(path.join(extDir, 'index.js')).href);
+
+        // Wait a tick for DOM/init
+        assert.ok(globalThis.STGMDirectorPublicAPI, 'STGMDirectorPublicAPI was not mounted (initExtension crashed!)');
+        assert.ok(doc.getElementById('st-gmdp-modal-backdrop'), 'modal backdrop missing');
+        assert.ok(doc.getElementById('st-gmdp-sticky'), 'sticky note missing');
+        assert.ok(doc.getElementById('st-gmdp-orb-wrap'), 'floating orb missing');
+        assert.ok(doc.getElementById('st-gmdp-menu-item'), 'extensions menu item missing');
+
+        // 1. Open modal via API & click EVERY nav tab
+        globalThis.STGMDirectorPublicAPI.openModal('overview');
+        const bd = doc.getElementById('st-gmdp-modal-backdrop');
+        assert.equal(bd.classList.contains('is-hidden'), false, 'modal failed to open');
+        for (const tab of ['overview', 'guide', 'notes', 'presets', 'settings', 'spoiler']) {
+            const btn = bd.querySelector(`.st-gmdp-nav-btn[data-tab="${tab}"]`);
+            assert.ok(btn, `nav button missing for ${tab}`);
+            btn.click();
+            assert.equal(btn.classList.contains('is-active'), true, `nav button did not activate for ${tab}`);
+            const pane = bd.querySelector(`.st-gmdp-pane[data-pane="${tab}"]`);
+            assert.ok(pane?.classList.contains('is-active'), `pane did not activate for ${tab}`);
+        }
+
+        // 2. Sticky note toggle & Theme toggle
+        const sticky = doc.getElementById('st-gmdp-sticky');
+        assert.equal(sticky.classList.contains('is-hidden'), true);
+        doc.getElementById('st-gmdp-open-sticky').click();
+        assert.equal(sticky.classList.contains('is-hidden'), false, 'sticky note did not open');
+        doc.getElementById('st-gmdp-theme-toggle').click();
+        assert.equal(bd.classList.contains('st-gmdp-theme-light'), true, 'theme did not switch to light');
+        doc.getElementById('st-gmdp-theme-toggle').click();
+        assert.equal(bd.classList.contains('st-gmdp-theme-dark'), true, 'theme did not switch back to dark');
+
+        // 3. Add profile, Pull models -> #st-gmdp-model-picker populates & selects, Test API succeeds
+        doc.querySelector('.st-gmdp-nav-btn[data-tab="settings"]').click();
+        const profSel = doc.getElementById('st-gmdp-prof-select');
+        const initialProfCount = profSel.options.length;
+        doc.getElementById('st-gmdp-prof-add').click();
+        assert.equal(profSel.options.length, initialProfCount + 1, 'prof-add did not add a profile');
+
+        const urlInput = doc.getElementById('st-gmdp-api-url');
+        urlInput.value = 'https://mock.example.com';
+        urlInput.dispatchEvent({ type: 'change', bubbles: true, target: urlInput });
+
+        doc.getElementById('st-gmdp-pull-models').click();
+        await sleep(30);
+        const picker = doc.getElementById('st-gmdp-model-picker');
+        assert.equal(picker.classList.contains('is-hidden'), false, 'model picker stayed hidden after pull');
+        assert.ok(picker.options.some(o => o.value === 'gemini-2.5-pro'), 'model picker missing gemini-2.5-pro');
+        picker.value = 'gemini-2.5-pro';
+        picker.dispatchEvent({ type: 'change', bubbles: true, target: picker });
+        assert.equal(doc.getElementById('st-gmdp-model').value, 'gemini-2.5-pro', 'selecting from model picker did not sync input');
+
+        doc.getElementById('st-gmdp-test-api').click();
+        await sleep(40);
+        const toastTitle = doc.getElementById('st-gmdp-toast')?.querySelector('.st-gmdp-toast-title')?.textContent || '';
+        assert.ok(toastTitle.includes('成功'), `expected test API success toast, got: ${toastTitle}`);
+
+        // 4. temperature = 0 persists as 0 (not 0.7)
+        const tempInput = doc.getElementById('st-gmdp-temp');
+        tempInput.value = '0';
+        tempInput.dispatchEvent({ type: 'change', bubbles: true, target: tempInput });
+        assert.equal(extensionSettings.st_gm_director_public.temperature, 0, 'temperature=0 reverted to 0.7');
+
+        // 5. Cross-chat debounce cancellation
+        doc.querySelector('.st-gmdp-nav-btn[data-tab="notes"]').click();
+        const noteText = doc.getElementById('st-gmdp-note-text');
+        noteText.value = 'CHAT A SECRET';
+        noteText.dispatchEvent({ type: 'input', bubbles: true, target: noteText });
+        globalThis.__setMockChatId('chat-B');
+        eventSource.emit('CHAT_CHANGED');
+        await sleep(420);
+        assert.equal(chatMetaB.st_gm_director_public?.readerNote?.content || '', '', 'debounced chat-A note leaked into chat-B');
+
+        // 6. import-cfg hardening (prototype pollution + null profile + bad numeric)
+        const cfgFile = doc.getElementById('st-gmdp-cfg-file');
+        cfgFile.files = [{
+            async text() {
+                return JSON.stringify({
+                    settings: {
+                        __proto__: { polluted: true },
+                        unknownJunkKey: 'nope',
+                        temperature: 0,
+                        historyTurns: 'NaN',
+                        apiProfiles: [null, { id: 'p2', name: 'P2', apiUrl: 'https://x.test', model: 'm2' }],
+                        promptPresets: [null],
+                    },
+                });
+            },
+        }];
+        cfgFile.dispatchEvent({ type: 'change', bubbles: true, target: cfgFile });
+        await sleep(30);
+        assert.equal(({}).polluted, undefined, 'prototype pollution succeeded');
+        assert.equal('unknownJunkKey' in extensionSettings.st_gm_director_public, false, 'unknown key was imported');
+        assert.equal(extensionSettings.st_gm_director_public.temperature, 0, 'imported temperature=0 failed');
+        assert.equal(extensionSettings.st_gm_director_public.historyTurns, 10, 'NaN historyTurns not sanitized');
+        assert.ok(extensionSettings.st_gm_director_public.apiProfiles.every(p => p && typeof p === 'object'), 'null profile leaked');
+        assert.ok(extensionSettings.st_gm_director_public.promptPresets.length >= 4, 'builtin presets lost on null import');
+
+        // 7. Close modal via #st-gmdp-close
+        doc.getElementById('st-gmdp-close').click();
+        assert.equal(bd.classList.contains('is-hidden'), true, '#st-gmdp-close failed to close modal');
+
+        console.log('PASS dom-smoke: real index.js init, all tabs, sticky, theme, pull-models picker, test-api, temp=0, cross-chat debounce, import hardening, close');
+    } finally {
+        fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+}
+
+await main();

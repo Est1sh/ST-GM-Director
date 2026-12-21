@@ -183,7 +183,7 @@
     position: fixed;
     right: 24px;
     bottom: 224px;
-    z-index: 9600;
+    z-index: 98500;
     width: min(320px, calc(100vw - 24px));
     border-radius: 14px;
     border: 1px solid var(--gmdp-line-strong);
@@ -207,6 +207,7 @@
     border-bottom: 1px solid var(--gmdp-line);
     cursor: move;
     user-select: none;
+    touch-action: none;
 }
 .st-gmdp-sticky-title {
     font-family: var(--gmdp-serif);
@@ -387,7 +388,9 @@
     gap: 10px;
     transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
-.st-gmdp-nav-btn:hover { background: var(--gmdp-accent-soft); color: var(--gmdp-ink); }
+@media (hover: hover) {
+    .st-gmdp-nav-btn:hover { background: var(--gmdp-accent-soft); color: var(--gmdp-ink); }
+}
 .st-gmdp-nav-btn.is-active {
     background: var(--gmdp-surface);
     color: var(--gmdp-accent);
@@ -1273,7 +1276,18 @@
         -webkit-backdrop-filter: none;
     }
     .st-gmdp-dialog { padding: 14px 16px; max-height: 86dvh; }
-    #st-gmdp-toast { top: calc(10px + env(safe-area-inset-top)); min-width: min(290px, calc(100vw - 20px)); max-width: calc(100vw - 16px); padding: 10px 13px; }
+    #st-gmdp-toast {
+        top: calc(10px + env(safe-area-inset-top));
+        min-width: min(290px, calc(100vw - 20px));
+        max-width: calc(100vw - 16px);
+        padding: 10px 13px;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+    }
+    .st-gmdp-orb-dock {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+    }
 }
 
 @media (max-width: 640px) {

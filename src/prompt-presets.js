@@ -350,13 +350,14 @@ export function ensurePromptPresetState(settings) {
     if (!Array.isArray(settings.promptPresets) || settings.promptPresets.length === 0) {
         settings.promptPresets = builtins;
     } else {
+        settings.promptPresets = settings.promptPresets.filter(p => p && typeof p === 'object' && typeof p.id === 'string' && p.id.trim());
         for (const bp of builtins) {
-            if (!settings.promptPresets.some(p => p && p.id === bp.id)) {
+            if (!settings.promptPresets.some(p => p.id === bp.id)) {
                 settings.promptPresets.push(bp);
             }
         }
     }
-    if (!settings.activePresetId || !settings.promptPresets.some(p => p.id === settings.activePresetId)) {
+    if (!settings.activePresetId || !settings.promptPresets.some(p => p && p.id === settings.activePresetId)) {
         settings.activePresetId = 'full_serialized';
     }
     return settings.promptPresets;

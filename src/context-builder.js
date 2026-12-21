@@ -49,17 +49,21 @@ export function stripConfiguredBlocks(text, { thinkingTags = DEFAULT_THINKING_TA
         .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
         .replace(/<!--[\s\S]*?-->/g, '');
 
+    const escapeRe = s => String(s ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     for (const tag of parseTagList(thinkingTags)) {
-        out = out.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}\\s*>`, 'gi'), '');
+        const safe = escapeRe(tag);
+        out = out.replace(new RegExp(`<${safe}\\b[^>]*>[\\s\\S]*?<\\/${safe}\\s*>`, 'gi'), '');
     }
     for (const tag of parseTagList(skipBlockTags)) {
-        out = out.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}\\s*>`, 'gi'), '');
+        const safe = escapeRe(tag);
+        out = out.replace(new RegExp(`<${safe}\\b[^>]*>[\\s\\S]*?<\\/${safe}\\s*>`, 'gi'), '');
     }
 
     const pTag = parseTagList(proseTag)[0] || '';
     let hasProseTag = false;
     if (pTag) {
-        const matches = [...out.matchAll(new RegExp(`<${pTag}\\b[^>]*>([\\s\\S]*?)<\\/${pTag}\\s*>`, 'gi'))];
+        const safeP = escapeRe(pTag);
+        const matches = [...out.matchAll(new RegExp(`<${safeP}\\b[^>]*>([\\s\\S]*?)<\\/${safeP}\\s*>`, 'gi'))];
         if (matches.length > 0) {
             hasProseTag = true;
             out = matches.map(m => m[1].trim()).filter(Boolean).join('\n\n');
@@ -544,7 +548,8 @@ export function extractRecentChatHistory(chat = [], {
 }
 
 export function extractCharacterCardSummary(ctx, { maxChars = 0, settings = {} } = {}) {
-    const charIdx = Number(ctx?.characterId);
+    const rawCid = ctx?.characterId;
+    const charIdx = (rawCid === null || rawCid === undefined || rawCid === '' || typeof rawCid === 'boolean') ? -1 : Number(rawCid);
     const char = Array.isArray(ctx?.characters) && Number.isInteger(charIdx) && charIdx >= 0
         ? ctx.characters[charIdx]
         : null;

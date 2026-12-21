@@ -193,6 +193,48 @@ let architectSuppressedCycleSeq = 0;
 let lastProgressRenderAt = 0;
 let activeGenType = '';
 let pendingTurnNoteToConsume = null;
+let activeChatNoteTask = null;
+let activeStickyNoteTask = null;
+let resizeClampBound = false;
+
+function armPendingTurnNote(readerInfo, ctx = getContext()) {
+    if (!readerInfo?.xml || readerInfo.scope !== 'turn') return null;
+    const eff = getEffectiveReaderNote({ chatMetadata: ctx?.chatMetadata, settings: getSettings() });
+    if (!eff.enabled || eff.scope !== 'turn') return null;
+    const token = {
+        source: eff.source,
+        chatId: ctx?.chatId ?? null,
+        updatedAt: eff.updatedAt,
+        content: eff.content,
+    };
+    pendingTurnNoteToConsume = token;
+    return token;
+}
+
+function consumeTurnNoteToken(token, ctx = getContext(), cfg = getSettings()) {
+    if (!token) return false;
+    if (token.source === 'chat' && (ctx?.chatId ?? null) !== token.chatId) return false;
+    const cur = token.source === 'chat'
+        ? getChatReaderNote(ctx?.chatMetadata)
+        : normalizeReaderNote(cfg?.globalReaderNote);
+    if (!cur.enabled || cur.scope !== 'turn') return false;
+    if (cur.updatedAt !== token.updatedAt || cur.content !== token.content) return false;
+    return Boolean(consumeTurnReaderNoteIfNeeded({ chatMetadata: ctx?.chatMetadata, settings: cfg, source: token.source })?.consumed);
+}
+
+function clampFloatingEl(el, minW = 60, minH = 60) {
+    if (!el || !el.style.left || el.style.left === 'auto' || !el.style.top || el.style.top === 'auto') return;
+    const curL = Number.parseFloat(el.style.left);
+    const curT = Number.parseFloat(el.style.top);
+    if (!Number.isFinite(curL) || !Number.isFinite(curT)) return;
+    el.style.left = `${Math.max(8, Math.min(window.innerWidth - minW, curL))}px`;
+    el.style.top = `${Math.max(8, Math.min(window.innerHeight - minH, curT))}px`;
+}
+
+function clampFloatingElementsOnResize() {
+    clampFloatingEl(orbWrapEl, 60, 60);
+    clampFloatingEl(stickyEl, 120, 100);
+}
 
 let runtimeState = {
     phase: 'idle',
@@ -713,7 +755,7 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
 
     const readerB = buildReaderNoteXmlForTarget('stageB');
     if (readerB.xml && readerB.scope === 'turn') {
-        pendingTurnNoteToConsume = { source: readerB.source };
+        armPendingTurnNote(readerB, ctx);
     }
 
     try {
@@ -854,6 +896,14 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
 
     const preset = getActivePromptPreset(cfg);
     const readerA = buildReaderNoteXmlForTarget('stageA');
+    const readerAToken = readerA.xml && readerA.scope === 'turn'
+        ? (() => {
+            const eff = getEffectiveReaderNote({ chatMetadata: ctx?.chatMetadata, settings: cfg });
+            return eff.enabled && eff.scope === 'turn'
+                ? { source: eff.source, chatId: ctx?.chatId ?? null, updatedAt: eff.updatedAt, content: eff.content }
+                : null;
+        })()
+        : null;
 
     try {
         const bundle = await buildDirectorContextBundle(ctx, {
@@ -923,14 +973,11 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
             manualEdited: false,
         });
 
-        if (readerA.xml && readerA.scope === 'turn') {
-            consumeTurnReaderNoteIfNeeded({ chatMetadata: endCtx.chatMetadata, settings: cfg, source: readerA.source });
-            pendingTurnNoteToConsume = null;
-            saveSettings();
-            renderReaderNoteViews();
-        } else if (pendingTurnNoteToConsume) {
-            consumeTurnReaderNoteIfNeeded({ chatMetadata: endCtx.chatMetadata, settings: cfg, source: pendingTurnNoteToConsume.source });
-            pendingTurnNoteToConsume = null;
+        const consumedA = consumeTurnNoteToken(readerAToken, endCtx, cfg);
+        const pendingToken = pendingTurnNoteToConsume;
+        pendingTurnNoteToConsume = null;
+        const consumedPending = !consumedA && consumeTurnNoteToken(pendingToken, endCtx, cfg);
+        if (consumedA || consumedPending) {
             saveSettings();
             renderReaderNoteViews();
         }
@@ -949,6 +996,7 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
         return saved;
     } catch (err) {
         if (runningAbort !== ctrl) return null;
+        pendingTurnNoteToConsume = null;
         const msg = err?.message || String(err);
         if (msg.includes('已取消')) { setStatus('idle', '已取消'); hideTopToast(); return null; }
         console.warn('[ST-GM-Director] Run failed:', err);
@@ -1628,9 +1676,11 @@ function downloadFile(filename, content, mime = 'application/json') {
 
 function exportSafeSettingsJson(cfg) {
     const clone = structuredClone(cfg);
-    // Strip ALL API keys by default before exporting!
+    // Strip ALL API keys & custom headers before exporting!
     if (Array.isArray(clone.apiProfiles)) {
-        clone.apiProfiles = clone.apiProfiles.map(p => ({ ...p, apiKey: '' }));
+        clone.apiProfiles = clone.apiProfiles
+            .filter(p => p && typeof p === 'object')
+            .map(p => ({ ...p, apiKey: '', extraHeadersJson: '' }));
     }
     delete clone.apiKey;
     return JSON.stringify({ format: 'st-gm-director-settings', version: APP_VERSION, settings: clone }, null, 2);
@@ -1654,9 +1704,6 @@ function openModal(tab = 'overview') {
     modalOpen = true;
     applyThemeClass();
     modalRootEl.classList.remove('is-hidden');
-    if (typeof window !== 'undefined' && (window.scrollY || window.scrollX)) {
-        window.scrollTo(0, 0);
-    }
     setActiveTab(tab);
 }
 
@@ -2345,7 +2392,29 @@ function mountFloatingModal() {
         </div>
     `;
     document.body.appendChild(bd);
-    modalRootEl = bd;
+
+    const parseFinite = (v, fallback, min = -Infinity, max = Infinity) => {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return fallback;
+        return Math.min(max, Math.max(min, n));
+    };
+    const bindCheck = (sel, key, fn) => {
+        bd.querySelector(sel)?.addEventListener('change', e => {
+            const s = getSettings(); s[key] = e.target.checked; saveSettings(); fn?.(e.target.checked);
+        });
+    };
+    const bindVal = (sel, key, xform = v => v, fn) => {
+        bd.querySelector(sel)?.addEventListener('change', e => {
+            const s = getSettings(); s[key] = xform(e.target.value); saveSettings(); fn?.(s[key]);
+        });
+    };
+    const syncQuickWords = () => {
+        const s = getSettings();
+        for (const id of ['#st-gmdp-min-words', '#st-gmdp-ov-min-words']) { const el = bd.querySelector(id); if (el) el.value = s.targetMinWords; }
+        for (const id of ['#st-gmdp-max-words', '#st-gmdp-ov-max-words']) { const el = bd.querySelector(id); if (el) el.value = s.targetMaxWords; }
+        for (const id of ['#st-gmdp-turns', '#st-gmdp-ov-turns']) { const el = bd.querySelector(id); if (el) el.value = s.historyTurns; }
+        for (const id of ['#st-gmdp-pos', '#st-gmdp-ov-pos']) { const el = bd.querySelector(id); if (el) el.value = s.injectPosition; }
+    };
 
     bd.addEventListener('click', e => { if (e.target === bd) closeModal(); });
     bd.querySelector('#st-gmdp-ov-sticky')?.addEventListener('click', () => toggleStickyNote());
@@ -2371,16 +2440,9 @@ function mountFloatingModal() {
     bd.querySelector('#st-gmdp-guide-copy-diag')?.addEventListener('click', () => void copyDiagnosticReport());
     bd.querySelector('#st-gmdp-guide-copy-diag-2')?.addEventListener('click', () => void copyDiagnosticReport());
     bd.querySelector('#st-gmdp-copy-diag')?.addEventListener('click', () => void copyDiagnosticReport());
-    const syncQuickWords = () => {
-        const s = getSettings();
-        for (const id of ['#st-gmdp-min-words', '#st-gmdp-ov-min-words']) { const el = bd.querySelector(id); if (el) el.value = s.targetMinWords; }
-        for (const id of ['#st-gmdp-max-words', '#st-gmdp-ov-max-words']) { const el = bd.querySelector(id); if (el) el.value = s.targetMaxWords; }
-        for (const id of ['#st-gmdp-turns', '#st-gmdp-ov-turns']) { const el = bd.querySelector(id); if (el) el.value = s.historyTurns; }
-        for (const id of ['#st-gmdp-pos', '#st-gmdp-ov-pos']) { const el = bd.querySelector(id); if (el) el.value = s.injectPosition; }
-    };
-    bindVal('#st-gmdp-ov-min-words', 'targetMinWords', v => Math.max(0, Math.floor(Number(v) || 0)), syncQuickWords);
-    bindVal('#st-gmdp-ov-max-words', 'targetMaxWords', v => Math.max(0, Math.floor(Number(v) || 0)), syncQuickWords);
-    bindVal('#st-gmdp-ov-turns', 'historyTurns', v => Math.max(1, Math.min(50, Math.floor(Number(v) || 10))), syncQuickWords);
+    bindVal('#st-gmdp-ov-min-words', 'targetMinWords', v => Math.floor(parseFinite(v, 0, 0, 100000)), syncQuickWords);
+    bindVal('#st-gmdp-ov-max-words', 'targetMaxWords', v => Math.floor(parseFinite(v, 0, 0, 100000)), syncQuickWords);
+    bindVal('#st-gmdp-ov-turns', 'historyTurns', v => Math.floor(parseFinite(v, 10, 1, 50)), syncQuickWords);
     bindVal('#st-gmdp-ov-pos', 'injectPosition', String, () => { syncQuickWords(); applyExtensionPrompt(null); });
     bindVal('#st-gmdp-ov-audit-mode', 'auditFeedbackMode', v => (v === 'always' || v === 'never' ? v : 'auto'), () => applyExtensionPrompt(null));
     bd.querySelector('#st-gmdp-ov-preset')?.addEventListener('change', e => {
@@ -2396,17 +2458,6 @@ function mountFloatingModal() {
         applyThemeClass();
     });
     bd.querySelectorAll('.st-gmdp-nav-btn').forEach(btn => btn.addEventListener('click', () => setActiveTab(btn.dataset.tab)));
-
-    const bindCheck = (sel, key, fn) => {
-        bd.querySelector(sel)?.addEventListener('change', e => {
-            const s = getSettings(); s[key] = e.target.checked; saveSettings(); fn?.(e.target.checked);
-        });
-    };
-    const bindVal = (sel, key, xform = v => v, fn) => {
-        bd.querySelector(sel)?.addEventListener('change', e => {
-            const s = getSettings(); s[key] = xform(e.target.value); saveSettings(); fn?.(s[key]);
-        });
-    };
 
     bindCheck('#st-gmdp-enabled', 'enabled', () => { applyExtensionPrompt(null); renderOverviewAndOrb(); });
     bindCheck('#st-gmdp-autorun', 'autoRunAfterTurn');
@@ -2439,7 +2490,7 @@ function mountFloatingModal() {
     bindVal('#st-gmdp-slot-token', 'presetSlotToken', v => String(v || '').trim());
     bindVal('#st-gmdp-tail-re', 'tailPrefillRegex', v => String(v || '').trim());
     bindVal('#st-gmdp-retry', 'autoRetryCount', v => Math.max(0, Math.min(5, Math.floor(Number(v) || 0))));
-    bindVal('#st-gmdp-temp', 'temperature', v => Math.max(0, Math.min(2, Number(v) || 0.7)));
+    bindVal('#st-gmdp-temp', 'temperature', v => parseFinite(v, 0.7, 0, 2));
     bindVal('#st-gmdp-maxtok', 'maxTokens', v => Math.max(512, Math.min(128000, Math.floor(Number(v) || 8192))));
     bindVal('#st-gmdp-timeout', 'timeoutSec', v => Math.max(15, Math.min(600, Math.floor(Number(v) || 120))));
     bindVal('#st-gmdp-turns', 'historyTurns', v => Math.max(1, Math.min(50, Math.floor(Number(v) || 10))));
@@ -2640,7 +2691,12 @@ function mountFloatingModal() {
         renderReaderNoteViews();
         renderOverviewAndOrb();
     };
-    const chatNoteSave = createDebouncedTask(content => { void updateChatNote({ content }); }, 350);
+    const chatNoteSave = createDebouncedTask(payload => {
+        const ctx = getContext();
+        if (!ctx?.chatMetadata || (ctx.chatId ?? null) !== payload.chatId) return;
+        void updateChatNote({ content: payload.content });
+    }, 350);
+    activeChatNoteTask = chatNoteSave;
     const globalNoteSave = createDebouncedTask(content => {
         const s = getSettings(); s.globalReaderNote = { ...normalizeReaderNote(s.globalReaderNote), content, updatedAt: Date.now() };
         saveSettings(); applyExtensionPrompt(null); renderReaderNoteViews(); renderOverviewAndOrb();
@@ -2650,12 +2706,13 @@ function mountFloatingModal() {
         const val = e.target.value;
         const cnt = bd.querySelector('#st-gmdp-note-count');
         if (cnt) cnt.textContent = `${val.trim().length} 字`;
-        chatNoteSave.run(val);
+        chatNoteSave.run({ chatId: getContext()?.chatId ?? null, content: val });
     });
     bd.querySelectorAll('[data-note-scope]').forEach(btn => btn.addEventListener('click', () => { chatNoteSave.flush(); void updateChatNote({ scope: btn.dataset.noteScope }); }));
     bd.querySelectorAll('[data-note-weight]').forEach(btn => btn.addEventListener('click', () => { chatNoteSave.flush(); void updateChatNote({ weight: btn.dataset.noteWeight }); }));
     bd.querySelector('#st-gmdp-note-clear')?.addEventListener('click', async () => {
         chatNoteSave.cancel();
+        activeStickyNoteTask?.cancel();
         const ctx = getContext(); if (!ctx?.chatMetadata) return;
         clearChatReaderNote(ctx.chatMetadata); await saveChatMeta(); applyExtensionPrompt(null); renderReaderNoteViews(); renderOverviewAndOrb();
     });
@@ -2739,15 +2796,54 @@ function mountFloatingModal() {
             const parsed = JSON.parse(await file.text());
             const src = parsed?.settings && typeof parsed.settings === 'object' ? parsed.settings : parsed;
             if (!src || typeof src !== 'object') throw new Error('无效配置文件');
+            const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+            const ALLOWED_KEYS = new Set(Object.keys(DEFAULT_SETTINGS));
             const s = getSettings();
             for (const [k, v] of Object.entries(src)) {
+                if (FORBIDDEN_KEYS.has(k) || !ALLOWED_KEYS.has(k)) continue;
                 if (k === 'apiProfiles' && Array.isArray(v)) {
                     // Keep existing keys matched by id when importing key-stripped configs
-                    const oldKeys = new Map((s.apiProfiles || []).map(p => [p.id, p.apiKey]));
-                    s.apiProfiles = v.map(p => ({ ...createDefaultApiProfile(p), apiKey: p.apiKey || oldKeys.get(p.id) || '' }));
+                    const oldKeys = new Map((s.apiProfiles || []).filter(p => p && typeof p === 'object').map(p => [p.id, p.apiKey]));
+                    s.apiProfiles = v
+                        .filter(p => p && typeof p === 'object')
+                        .map(p => ({ ...createDefaultApiProfile(p), apiKey: p.apiKey || oldKeys.get(p.id) || '' }));
+                } else if (k === 'promptPresets' && Array.isArray(v)) {
+                    s.promptPresets = v.filter(p => p && typeof p === 'object' && typeof p.id === 'string' && p.id.trim() && Array.isArray(p.stageA) && Array.isArray(p.stageB));
+                } else if (k === 'temperature') {
+                    s.temperature = parseFinite(v, DEFAULT_SETTINGS.temperature, 0, 2);
+                } else if (k === 'maxTokens') {
+                    s.maxTokens = Math.floor(parseFinite(v, DEFAULT_SETTINGS.maxTokens, 512, 128000));
+                } else if (k === 'timeoutSec') {
+                    s.timeoutSec = Math.floor(parseFinite(v, DEFAULT_SETTINGS.timeoutSec, 15, 600));
+                } else if (k === 'historyTurns') {
+                    s.historyTurns = Math.floor(parseFinite(v, DEFAULT_SETTINGS.historyTurns, 1, 50));
+                } else if (k === 'injectDepth') {
+                    s.injectDepth = Math.floor(parseFinite(v, DEFAULT_SETTINGS.injectDepth, 0, 20));
+                } else if (k === 'autoRetryCount') {
+                    s.autoRetryCount = Math.floor(parseFinite(v, DEFAULT_SETTINGS.autoRetryCount, 0, 5));
+                } else if (k === 'targetMinWords') {
+                    s.targetMinWords = Math.floor(parseFinite(v, 0, 0, 100000));
+                } else if (k === 'targetMaxWords') {
+                    s.targetMaxWords = Math.floor(parseFinite(v, 0, 0, 100000));
+                } else if (k === 'openingPhaseMaxChars') {
+                    s.openingPhaseMaxChars = Math.floor(parseFinite(v, DEFAULT_SETTINGS.openingPhaseMaxChars, 0, 500000));
+                } else if (k === 'blueprintIdealMinChars') {
+                    s.blueprintIdealMinChars = Math.floor(parseFinite(v, DEFAULT_SETTINGS.blueprintIdealMinChars, 100, 10000));
+                } else if (k === 'blueprintIdealMaxChars') {
+                    s.blueprintIdealMaxChars = Math.floor(parseFinite(v, DEFAULT_SETTINGS.blueprintIdealMaxChars, 300, 20000));
+                } else if (k === 'architectMaxTokens') {
+                    s.architectMaxTokens = Math.floor(parseFinite(v, DEFAULT_SETTINGS.architectMaxTokens, 1024, 32000));
+                } else if (k === 'architectTimeoutSec') {
+                    s.architectTimeoutSec = Math.floor(parseFinite(v, DEFAULT_SETTINGS.architectTimeoutSec, 15, 180));
+                } else if (k === 'architectRetryCount') {
+                    s.architectRetryCount = Math.floor(parseFinite(v, DEFAULT_SETTINGS.architectRetryCount, 0, 2));
                 } else {
                     s[k] = v;
                 }
+            }
+            if (!Array.isArray(s.apiProfiles) || s.apiProfiles.length === 0) {
+                s.apiProfiles = [createDefaultApiProfile()];
+                s.activeProfileId = s.apiProfiles[0].id;
             }
             ensurePromptPresetState(s);
             saveSettings(); applyThemeClass(); renderProfileEditorFields(); renderPresetsPane(); renderOverviewAndOrb();
@@ -2762,6 +2858,7 @@ function mountFloatingModal() {
         mountFloatingOrb(); mountStickyNote(); renderReaderNoteViews();
         showTopToast('ready', '已重置悬浮球与便签位置', '', { autoHideMs: 2000 });
     });
+    modalRootEl = bd;
 }
 
 function makeDraggable(el, handleEl, { onEnd = null, onClick = null } = {}) {
@@ -2771,18 +2868,19 @@ function makeDraggable(el, handleEl, { onEnd = null, onClick = null } = {}) {
     draggableAbortControllers.set(key, abortCtrl);
     const { signal } = abortCtrl;
 
-    let dragging = false; let moved = false;
+    let dragging = false; let moved = false; let activePointerId = null;
     let sx = 0; let sy = 0; let sl = 0; let st = 0;
     const DRAG_THRESHOLD_PX = 10;
     handleEl.addEventListener('pointerdown', e => {
         if (e.button !== 0 && e.pointerType === 'mouse') return;
         if (handleEl !== el && e.target.closest('button, input, textarea, select') && e.target.closest('button') !== handleEl) return;
-        dragging = true; moved = false;
+        dragging = true; moved = false; activePointerId = e.pointerId;
+        try { handleEl.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
         const r = el.getBoundingClientRect();
         sx = e.clientX; sy = e.clientY; sl = r.left; st = r.top;
     }, { signal });
     window.addEventListener('pointermove', e => {
-        if (!dragging) return;
+        if (!dragging || (activePointerId !== null && e.pointerId !== activePointerId)) return;
         const dx = e.clientX - sx; const dy = e.clientY - sy;
         if (!moved && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
         moved = true;
@@ -2791,9 +2889,12 @@ function makeDraggable(el, handleEl, { onEnd = null, onClick = null } = {}) {
         el.style.right = 'auto'; el.style.bottom = 'auto';
         el.style.left = `${left}px`; el.style.top = `${top}px`;
     }, { signal });
-    const finish = () => {
-        if (!dragging) return;
+    const finish = e => {
+        if (!dragging || (e && activePointerId !== null && e.pointerId !== undefined && e.pointerId !== activePointerId)) return;
         dragging = false;
+        const pid = activePointerId;
+        activePointerId = null;
+        if (pid !== null) { try { handleEl.releasePointerCapture?.(pid); } catch { /* ignore */ } }
         if (moved) {
             const r = el.getBoundingClientRect();
             onEnd?.({ left: Math.round(r.left), top: Math.round(r.top) });
@@ -2802,7 +2903,10 @@ function makeDraggable(el, handleEl, { onEnd = null, onClick = null } = {}) {
         }
     };
     window.addEventListener('pointerup', finish, { signal });
-    window.addEventListener('pointercancel', () => { dragging = false; }, { signal });
+    window.addEventListener('pointercancel', e => {
+        if (activePointerId !== null && e.pointerId !== undefined && e.pointerId !== activePointerId) return;
+        dragging = false; activePointerId = null;
+    }, { signal });
 }
 
 function mountStickyNote() {
@@ -2853,7 +2957,12 @@ function mountStickyNote() {
         const ctx = getContext(); if (!ctx?.chatMetadata) return;
         saveChatReaderNote(ctx.chatMetadata, patch); await saveChatMeta(); applyExtensionPrompt(null); renderReaderNoteViews(); renderOverviewAndOrb();
     };
-    const stickyTextSave = createDebouncedTask(content => { void update({ content }); }, 350);
+    const stickyTextSave = createDebouncedTask(payload => {
+        const ctx = getContext();
+        if (!ctx?.chatMetadata || (ctx.chatId ?? null) !== payload.chatId) return;
+        void update({ content: payload.content });
+    }, 350);
+    activeStickyNoteTask = stickyTextSave;
     el.querySelector('#st-gmdp-sticky-close')?.addEventListener('click', () => { stickyTextSave.flush(); toggleStickyNote(false); });
     el.querySelector('#st-gmdp-sticky-more')?.addEventListener('click', () => { stickyTextSave.flush(); openModal('notes'); });
     el.querySelector('#st-gmdp-sticky-enable')?.addEventListener('change', e => { stickyTextSave.flush(); void update({ enabled: e.target.checked }); });
@@ -2861,7 +2970,7 @@ function mountStickyNote() {
         const val = e.target.value;
         const cnt = el.querySelector('#st-gmdp-sticky-count');
         if (cnt) cnt.textContent = `${val.trim().length} 字`;
-        stickyTextSave.run(val);
+        stickyTextSave.run({ chatId: getContext()?.chatId ?? null, content: val });
     });
     el.querySelectorAll('[data-sticky-scope]').forEach(btn => btn.addEventListener('click', () => { stickyTextSave.flush(); void update({ scope: btn.dataset.stickyScope }); }));
     el.querySelectorAll('[data-sticky-weight]').forEach(btn => btn.addEventListener('click', () => { stickyTextSave.flush(); void update({ weight: btn.dataset.stickyWeight }); }));
@@ -2968,11 +3077,13 @@ function initExtension() {
         const cfg = getSettings();
         const willAutoRunA = Boolean(cfg.enabled && cfg.autoRunAfterTurn && type !== 'first_message' && type !== 'quiet');
         if (pendingTurnNoteToConsume && !willAutoRunA) {
-            consumeTurnReaderNoteIfNeeded({ chatMetadata: getContext()?.chatMetadata, settings: cfg, source: pendingTurnNoteToConsume.source });
+            const token = pendingTurnNoteToConsume;
             pendingTurnNoteToConsume = null;
-            void saveChatMeta();
-            saveSettings();
-            renderReaderNoteViews();
+            if (consumeTurnNoteToken(token, getContext(), cfg)) {
+                void saveChatMeta();
+                saveSettings();
+                renderReaderNoteViews();
+            }
         }
         if (!willAutoRunA) return;
         const floor = Number(id);
@@ -2987,13 +3098,19 @@ function initExtension() {
             activeGenType = normType;
         }
         applyExtensionPrompt(null, type || '');
+        if ((normType === 'normal' || normType === 'regenerate' || normType === 'swipe') && !pendingTurnNoteToConsume) {
+            const rMain = buildReaderNoteXmlForTarget('main');
+            if (rMain.xml && rMain.scope === 'turn') armPendingTurnNote(rMain, getContext());
+        }
     });
 
     on(events.CHAT_COMPLETION_SETTINGS_READY, data => handleChatCompletionSettingsReady(data));
-    on(events.GENERATION_STOPPED, () => abortChapterArchitect());
+    on(events.GENERATION_STOPPED, () => { abortChapterArchitect(); pendingTurnNoteToConsume = null; });
     on(events.CHAT_CHANGED, () => {
         if (runningAbort) { runningAbort.abort(); runningAbort = null; }
         abortChapterArchitect();
+        activeChatNoteTask?.cancel();
+        activeStickyNoteTask?.cancel();
         pendingTurnNoteToConsume = null;
         spoilerUnlocked = false;
         selectedSnapshotKey = '';
@@ -3025,6 +3142,10 @@ function initExtension() {
     document.addEventListener('keydown', e => {
         if (e.key === 'Escape' && modalOpen && !document.getElementById('st-gmdp-confirm-backdrop')) closeModal();
     });
+    if (!resizeClampBound && typeof window !== 'undefined') {
+        resizeClampBound = true;
+        window.addEventListener('resize', clampFloatingElementsOnResize);
+    }
 
     mountDrawerStub();
     mountFloatingModal();

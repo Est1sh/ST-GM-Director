@@ -4,6 +4,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -48,13 +49,19 @@ import {
     buildDirectorRequestBody,
     parseOptionalJsonObject,
     resolveApiProfile,
+    fetchDirectorModels,
+    parseSseLine,
 } from '../src/director-api.js';
 import {
     resolveTargetWordRange,
     cleanMessageProse,
     computeCumulativeBookTelemetry,
     computeProseVoiceTelemetry,
+    extractCharacterCardSummary,
 } from '../src/context-builder.js';
+import {
+    resolveBoundCharacterWorldbookNames,
+} from '../src/worldbook-reader.js';
 import {
     hasActiveCombat,
     evaluateArchitectBypass,
@@ -74,7 +81,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.0.2');
+    assert.equal(manifest.version, '1.0.3');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -233,6 +240,20 @@ test('index.js regression gates: turn-note survival, debounce, AbortController, 
     assert.equal(idx.includes('scrollIntoView('), false, 'index.js must NOT call scrollIntoView() inside ST modal (shifts outer hidden viewport)');
     assert.ok(idx.includes('id="st-gmdp-model-picker"'), 'index.js must render a real <select> model picker for mobile browsers');
     assert.ok(css.includes('.st-gmdp-stage code'), 'style.css must scope <code> styles against host theme borders');
+    // v1.0.3 P0/P1 regression gates
+    assert.ok(/#st-gmdp-sticky\s*\{[\s\S]*?z-index:\s*98500/.test(css), 'style.css must place sticky note above modal (98000)');
+    assert.ok(css.includes('@media (hover: hover)'), 'style.css must guard nav hover inside @media (hover: hover)');
+    assert.ok(css.includes('touch-action: none'), 'style.css must keep touch-action: none on draggable sticky head');
+    assert.ok(idx.indexOf('const bindVal =') < idx.indexOf("bindVal('#st-gmdp-ov-min-words'"), 'index.js must declare bindVal before calling it (no TDZ crash)');
+    assert.ok(idx.includes("extraHeadersJson: ''"), 'exportSafeSettingsJson must strip extraHeadersJson');
+    assert.equal(idx.includes('window.scrollTo(0, 0)'), false, 'openModal must not call window.scrollTo(0, 0)');
+    assert.equal(extractCharacterCardSummary({ characterId: null, characters: [{ name: 'LeakCard' }] }), '', 'null characterId must not leak characters[0]');
+    assert.equal(extractCharacterCardSummary({ characterId: '', characters: [{ name: 'LeakCard' }] }), '', 'empty characterId must not leak characters[0]');
+    assert.equal(extractCharacterCardSummary({ characterId: false, characters: [{ name: 'LeakCard' }] }), '', 'boolean characterId must not leak characters[0]');
+    assert.deepEqual(resolveBoundCharacterWorldbookNames({ characterId: null, characters: [{ name: 'LeakCard', data: { extensions: { world: 'LeakWB' } } }] }), [], 'null characterId must not leak characters[0] worldbook');
+    assert.equal(cleanMessageProse('<tag[1]>x</tag[1]>正文', { settings: { skipBlockTags: 'tag[1], (broken*' } }), '<tag[1]>x</tag[1]>正文', 'invalid tag regex metacharacters must not throw');
+    assert.equal(cleanMessageProse('<custom_skip>secret</custom_skip>正文', { settings: { skipBlockTags: 'custom_skip' } }), '正文', 'valid custom skip tag must be stripped');
+    assert.equal(parseSseLine('data: {"choices":[{"delta":{"content":[{"type":"text","text":"A"},{"type":"text","text":"B"}]}}]}').contentChunk, 'AB', 'SSE array content must flatten');
 });
 
 // 4. Stage A strict & lenient parser + configurable inspection rules
@@ -277,6 +298,13 @@ test('stage A parser: strict validation, escalation guard, and lenient fallback'
     // Low score <=4 rejects KEEP_EVOLVE
     assert.throws(() => parseAndValidateDirectorResponse(
         validSample.replace('<appeal_score>8</appeal_score>', '<appeal_score>4</appeal_score>'),
+    ));
+    // Empty <appeal_score> / <dropoff_risk> must be rejected
+    assert.throws(() => parseAndValidateDirectorResponse(
+        validSample.replace('<appeal_score>8</appeal_score>', '<appeal_score></appeal_score>'),
+    ));
+    assert.throws(() => parseAndValidateDirectorResponse(
+        validSample.replace('<dropoff_risk>低</dropoff_risk>', '<dropoff_risk></dropoff_risk>'),
     ));
 
     // Lenient mode accepts free-form output when users customize preset tags
@@ -438,5 +466,30 @@ test('state store: snapshot ring, sparkline streak, blueprint match, red alert',
     assert.equal(buildDirectorSlotParts(highSnap, null, { auditFeedbackMode: 'always' }).redAlertXml.includes('<director_audit_digest'), true);
     assert.equal(buildDirectorSlotParts(highSnap, null, { auditFeedbackMode: 'auto' }).redAlertXml, '');
 });
+
+// 9. Async API error preservation & non-JSON 200 guard
+await fetchDirectorModels({
+    apiUrl: 'https://api.example.com',
+    apiKey: 'bad',
+    transport: 'direct',
+    fetchImpl: async () => ({ ok: false, status: 401, async text() { return 'Unauthorized'; } }),
+}).then(
+    () => { throw new Error('expected 401 error'); },
+    err => { assert.equal(err.status, 401, '401 must not be masked by alternateBaseUrl 404'); passed++; console.log('PASS api: 401 preserved'); },
+);
+
+await fetchDirectorModels({
+    apiUrl: 'https://api.example.com/v1',
+    apiKey: 'k',
+    transport: 'direct',
+    fetchImpl: async () => ({ ok: true, status: 200, async text() { return '<html>gateway error</html>'; } }),
+}).then(
+    () => { throw new Error('expected non-JSON error'); },
+    err => { assert.ok(err.message.includes('非 JSON'), 'non-JSON 200 must throw clear error'); passed++; console.log('PASS api: non-JSON 200 guard'); },
+);
+
+// 10. Real index.js DOM-stub integration smoke test
+execFileSync(process.execPath, [path.join(ROOT, 'tests', 'dom-smoke.mjs')], { stdio: 'inherit' });
+passed++;
 
 console.log(`\nALL ${passed} TESTS PASSED`);

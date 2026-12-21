@@ -397,7 +397,8 @@ export function resolveBoundCharacterWorldbookNames(ctx, { worldInfoSettings = n
         if (clean && !names.includes(clean)) names.push(clean);
     };
 
-    const charIdx = Number(ctx?.characterId);
+    const rawCid = ctx?.characterId;
+    const charIdx = (rawCid === null || rawCid === undefined || rawCid === '' || typeof rawCid === 'boolean') ? -1 : Number(rawCid);
     const char = Array.isArray(ctx?.characters) && Number.isInteger(charIdx) && charIdx >= 0
         ? ctx.characters[charIdx]
         : null;

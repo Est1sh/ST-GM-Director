@@ -205,15 +205,16 @@ export function parseSseLine(line) {
         const msg = typeof json.error === 'string' ? json.error : json.error.message || '流式接口返回错误';
         throw new DirectorApiError(msg);
     }
+    const flattenText = val => {
+        if (typeof val === 'string') return val;
+        if (Array.isArray(val)) return val.map(p => (typeof p === 'string' ? p : p?.text ?? '')).join('');
+        return '';
+    };
     const delta = json?.choices?.[0]?.delta;
     const msgObj = json?.choices?.[0]?.message;
-    const contentChunk = typeof delta?.content === 'string'
-        ? delta.content
-        : typeof msgObj?.content === 'string'
-            ? msgObj.content
-            : typeof json?.choices?.[0]?.text === 'string'
-                ? json.choices[0].text
-                : '';
+    const contentChunk = flattenText(delta?.content)
+        || flattenText(msgObj?.content)
+        || (typeof json?.choices?.[0]?.text === 'string' ? json.choices[0].text : '');
     const reasoningChunk = typeof delta?.reasoning_content === 'string'
         ? delta.reasoning_content
         : typeof delta?.reasoning === 'string'
@@ -313,7 +314,13 @@ export async function fetchDirectorModels({
                 const txt = await resp.text().catch(() => '');
                 throw new DirectorApiError(`拉取模型失败 (${resp.status}): ${txt.slice(0, 180)}`, { status: resp.status, retryable: resp.status >= 500 });
             }
-            const data = await resp.json();
+            const rawText = await resp.text().catch(() => '');
+            let data;
+            try {
+                data = JSON.parse(rawText);
+            } catch {
+                throw new DirectorApiError('接口返回非 JSON 内容（可能 URL 填错或被网关拦截）', { status: resp.status, retryable: false });
+            }
             if (data?.error) {
                 throw new DirectorApiError(typeof data.error === 'string' ? data.error : data.error.message || '接口返回错误', { retryable: false });
             }
@@ -324,8 +331,14 @@ export async function fetchDirectorModels({
     };
 
     const models = await tryFetch(baseUrl).catch(async err => {
+        if (err?.status === 401 || err?.status === 403) throw err;
         const alt = alternateBaseUrl(baseUrl);
-        if (alt !== baseUrl) return tryFetch(alt);
+        if (alt !== baseUrl) {
+            return tryFetch(alt).catch(altErr => {
+                if (altErr?.status === 404 && err?.status && err.status !== 404) throw err;
+                throw altErr;
+            });
+        }
         throw err;
     });
     if (models.length === 0) {

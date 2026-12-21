@@ -261,12 +261,12 @@ export function parseAndValidateDirectorResponse(rawText, {
     }
 
     const scoreNum = Number.parseInt(extracted.appeal_score, 10);
-    if (extracted.appeal_score && (!Number.isFinite(scoreNum) || scoreNum < 1 || scoreNum > 10)) {
-        issues.push(`<appeal_score> 须为 1~10 整数（实得 "${extracted.appeal_score.slice(0, 12)}"）`);
+    if (!extracted.appeal_score || !Number.isFinite(scoreNum) || scoreNum < 1 || scoreNum > 10) {
+        issues.push(`<appeal_score> 须为 1~10 整数（实得 "${String(extracted.appeal_score || '').slice(0, 12)}"）`);
     }
-    const cleanRisk = extracted.dropoff_risk.replace(/[^\u4e00-\u9fff]/g, '');
-    if (extracted.dropoff_risk && !['低', '中', '高'].includes(cleanRisk)) {
-        issues.push(`<dropoff_risk> 须为 低/中/高（实得 "${extracted.dropoff_risk.slice(0, 12)}"）`);
+    const cleanRisk = String(extracted.dropoff_risk || '').replace(/[^\u4e00-\u9fff]/g, '');
+    if (!extracted.dropoff_risk || !['低', '中', '高'].includes(cleanRisk)) {
+        issues.push(`<dropoff_risk> 须为 低/中/高（实得 "${String(extracted.dropoff_risk || '').slice(0, 12)}"）`);
     }
 
     if (issues.length > 0) {
