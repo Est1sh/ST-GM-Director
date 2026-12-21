@@ -1,0 +1,432 @@
+/**
+ * Offline unit test & static purity gate for ST-GM-Director (Public).
+ * Run with: node tests/verify-public.mjs
+ */
+
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+    SETTINGS_KEY,
+    METADATA_KEY,
+    VERDICTS,
+    saveSnapshot,
+    resolveActiveSnapshot,
+    resolveRecentTimelineSnapshots,
+    countConsecutiveLowScoreSnapshots,
+    saveBlueprint,
+    resolveBlueprintForUserMessage,
+    buildDirectorSlotParts,
+    extractSpoilerFreeRedAlert,
+} from '../src/state-store.js';
+import {
+    saveChatReaderNote,
+    getEffectiveReaderNote,
+    formatReaderFeedbackBlock,
+    consumeTurnReaderNoteIfNeeded,
+} from '../src/reader-notes.js';
+import {
+    createBuiltinPresets,
+    assemblePresetSystemPrompt,
+    checkPresetContract,
+    exportPresetJson,
+    importPresetJson,
+} from '../src/prompt-presets.js';
+import {
+    parseAndValidateDirectorResponse,
+    inspectDirectorHealth,
+    buildDirectorUserMessages,
+} from '../src/director-prompt.js';
+import {
+    parseArchitectResponse,
+    inspectBlueprintHealth,
+} from '../src/architect-prompt.js';
+import {
+    buildDirectorRequestBody,
+    parseOptionalJsonObject,
+    resolveApiProfile,
+} from '../src/director-api.js';
+import {
+    resolveTargetWordRange,
+    cleanMessageProse,
+    computeCumulativeBookTelemetry,
+    computeProseVoiceTelemetry,
+} from '../src/context-builder.js';
+import {
+    hasActiveCombat,
+    evaluateArchitectBypass,
+    shouldTriggerArchitectInSettingsReady,
+} from '../src/architect-runner.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+let passed = 0;
+
+function test(name, fn) {
+    fn();
+    passed++;
+    console.log(`PASS ${name}`);
+}
+
+// 1. Static purity gate: ZERO private/personal couplings in shipped public files
+test('static purity: manifest & namespace & zero private couplings', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.author, 'Est1sh');
+    assert.equal(manifest.auto_update, true);
+    assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
+    assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
+    assert.equal(SETTINGS_KEY, 'st_gm_director_public');
+    assert.equal(METADATA_KEY, 'st_gm_director_public');
+
+    // SHA-256 byte-window blacklist keeps leak detection active without storing private plaintext strings
+    const forbiddenHashes = [
+        [11, '5ab60c06ecacf219c9e50ea455c94359f24f713c54b2e360e4752120f7a352f7'],
+        [12, 'aa18177db00d408f0f99968b7f46f35305b87af6ced857d260e2dd1af13d8b07'],
+        [25, 'd942c8e286c081a5bc43565a93264184fd067f68864f83811fd8c6e255147eb6'],
+        [30, '11296f0725e93cb5ece65945826424da7aa4914696d42ee7be18b98e0e3fecf6'],
+        [19, '4622b164e6b6a74f522da5f91181ebb4681b696c09dfff0ed540936ec3194f35'],
+        [18, '158b2c65cc9eab09d5d0a40dfef0b8266267b1efbb2371d37be3134086da1438'],
+        [6, '016bb3e373acebc234dda045229b9b7a35ce17ae3bd931e950413734a8a0c361'],
+        [9, 'ba03171af702bdd66bda22e7c2c5d45dca0b52c0777bacb440206aef4f8383c1'],
+        [19, '50f3d1502f1860f24a46f0604288bcb7c6c2cb8f1efe6580ec4e657084d8827e'],
+        [10, '9a6f8b680b23327e3cf141ee0c62d147928279fe45f8fb985e9d4acb748a6554'],
+        [35, '94c80593a4c5f63428eb96534f2173c68cb2cc8a290e8a548e0eb53017701cb1'],
+        [31, 'c57ff5a567f9089844260e82315095d629cf61f9a961781ce50a5b3165b2f44e'],
+        [17, 'a882a16dd707d867da290d1fb224250f263ec11a0257a7c8a34ee216d311d8be'],
+        [21, '0a7ce47b13d1f82bf536bd44e2f33c0d19b4792bf0ec7405d1119365a6070087'],
+        [14, '7684ec99734e5d75cadb29d476f0ab6a7fe8d87eeebbdf8823df1f97c3ed791c'],
+    ];
+    const hashByLen = new Map();
+    for (const [len, hex] of forbiddenHashes) {
+        if (!hashByLen.has(len)) hashByLen.set(len, new Set());
+        hashByLen.get(len).add(hex);
+    }
+    const files = [
+        'manifest.json', 'index.js', 'style.css', 'preview.html', 'README.md', 'LICENSE',
+        'tests/verify-public.mjs',
+        'src/state-store.js', 'src/reader-notes.js', 'src/prompt-presets.js',
+        'src/director-prompt.js', 'src/architect-prompt.js', 'src/director-api.js',
+        'src/context-builder.js', 'src/architect-runner.js', 'src/worldbook-reader.js',
+    ];
+    const hostLeakRe = /(?:(?:^|[\s"'`(=])[a-zA-Z]:\\|(?:^|[\s"'`(=])[a-zA-Z]:\/(?!\/)|\/Users\/|Administrator\b|sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/;
+    for (const rel of files) {
+        const buf = fs.readFileSync(path.join(ROOT, rel));
+        const text = buf.toString('utf8');
+        if (rel !== 'tests/verify-public.mjs') {
+            assert.equal(hostLeakRe.test(text), false, `Potential local path or secret leaked in ${rel}`);
+        }
+        for (const [len, set] of hashByLen.entries()) {
+            if (buf.length < len) continue;
+            for (let i = 0; i <= buf.length - len; i++) {
+                const h = crypto.createHash('sha256').update(buf.subarray(i, i + len)).digest('hex');
+                assert.equal(set.has(h), false, `Disallowed private token hash matched in ${rel} at byte ${i}`);
+            }
+        }
+    }
+});
+
+// 2. Presets module CRUD, contract check, import/export
+test('prompt presets: builtins pass contract check and round-trip JSON', () => {
+    const builtins = createBuiltinPresets();
+    assert.equal(builtins.length, 4);
+    for (const preset of builtins) {
+        const c = checkPresetContract(preset);
+        assert.equal(c.stageAOk, true, `Stage A contract failed for ${preset.id}`);
+        assert.equal(c.stageBOk, true, `Stage B contract failed for ${preset.id}`);
+        assert.ok(assemblePresetSystemPrompt(preset, 'stageA').length > 200);
+        assert.ok(assemblePresetSystemPrompt(preset, 'stageB').length > 150);
+        assert.ok(assemblePresetSystemPrompt(preset, 'stageA').includes('weight="high"'), `Stage A missing high-weight note rule for ${preset.id}`);
+        assert.ok(assemblePresetSystemPrompt(preset, 'stageB').includes('weight="high"'), `Stage B missing high-weight note rule for ${preset.id}`);
+
+        const json = exportPresetJson(preset);
+        const imported = importPresetJson(json);
+        assert.equal(imported.builtin, false);
+        assert.notEqual(imported.id, preset.id);
+        assert.equal(imported.stageA.length, preset.stageA.length);
+        assert.equal(imported.stageB.length, preset.stageB.length);
+    }
+
+    // Anti-shrinkage hard gate: full_serialized must keep 100% lossless depth
+    const full = builtins.find(p => p.id === 'full_serialized');
+    const fullA = assemblePresetSystemPrompt(full, 'stageA');
+    const fullB = assemblePresetSystemPrompt(full, 'stageB');
+    assert.ok(fullA.length >= 14500, `full_serialized Stage A shrunk unexpectedly: ${fullA.length}`);
+    assert.ok(fullB.length >= 8000, `full_serialized Stage B shrunk unexpectedly: ${fullB.length}`);
+    for (const key of ['三引擎剪辑律', '非 A→B', '反万物归宗', '表里双解', '正交外部漩涡', '连续两轮', 'reader_feedback_board']) {
+        assert.ok(fullA.includes(key), `Missing core Stage A concept: ${key}`);
+    }
+    for (const key of ['接受度曲线', '20/75', '展现', '铺垫', '兑现', '余波', 'reader_feedback_board', '六项不可逆战略大抉择']) {
+        assert.ok(fullB.includes(key), `Missing core Stage B concept: ${key}`);
+    }
+
+    // preview.html 1:1 parity gate: must embed real API form, guide, dual weight & full lossless prompt text
+    const previewHtml = fs.readFileSync(path.join(ROOT, 'preview.html'), 'utf8');
+    for (const token of [
+        'API Base URL', 'API Key', '测试连接', '拉取模型',
+        'pv-mod-preview', 'pv-preset-export', 'pv-preset-import',
+        '三引擎剪辑律', '六项不可逆战略大抉择', '接受度曲线',
+        'slice_of_life_sweet', 'dark_realism',
+        '新手教程', 'pv-onboarding-banner', '复制脱敏诊断', '全参数大白话速查词典',
+        'data-weight="high"', 'data-sticky-weight="high"', 'editorNoteHeader',
+    ]) {
+        assert.ok(previewHtml.includes(token), `preview.html missing 1:1 item: ${token}`);
+    }
+    assert.ok(previewHtml.length >= 45000, `preview.html unexpectedly small (${previewHtml.length} chars)`);
+});
+
+// 3. Dual-weight reader feedback / editor directive board
+test('reader notes: per-chat isolation, low/high weight framing, single-turn consume', () => {
+    const metaA = {};
+    const metaB = {};
+    saveChatReaderNote(metaA, { enabled: true, scope: 'turn', content: '想看一点轻松恋爱互动' });
+    const settings = { globalReaderNote: { enabled: true, scope: 'persistent', content: '全局默认偏好' } };
+
+    const effA = getEffectiveReaderNote({ chatMetadata: metaA, settings });
+    assert.equal(effA.source, 'chat');
+    assert.equal(effA.scope, 'turn');
+    assert.equal(effA.weight, 'low');
+
+    const effB = getEffectiveReaderNote({ chatMetadata: metaB, settings });
+    assert.equal(effB.source, 'global');
+    assert.equal(effB.weight, 'low');
+
+    const xml = formatReaderFeedbackBlock(effA);
+    assert.ok(xml.includes('weight="low"'));
+    assert.ok(xml.includes('optional="true"'));
+    assert.ok(xml.includes('scope="single_turn"'));
+    assert.ok(xml.includes('轻松恋爱互动'));
+
+    // High-weight editorial directive mode reuses same outer tag
+    saveChatReaderNote(metaA, { weight: 'high', content: '下一章必须转入悬疑调查主线' });
+    const effHigh = getEffectiveReaderNote({ chatMetadata: metaA, settings });
+    assert.equal(effHigh.weight, 'high');
+    const highXml = formatReaderFeedbackBlock(effHigh);
+    assert.ok(highXml.startsWith('<reader_feedback_board weight="high" optional="false" scope="single_turn">'));
+    assert.ok(highXml.includes('编辑部硬性方向指令'));
+    assert.ok(highXml.includes('悬疑调查主线'));
+
+    const consumed = consumeTurnReaderNoteIfNeeded({ chatMetadata: metaA, settings, source: 'chat' });
+    assert.equal(consumed.consumed, true);
+    assert.equal(getEffectiveReaderNote({ chatMetadata: metaA, settings }).source, 'global');
+});
+
+// 3b. Index.js regression gates (3 bug fixes + sanitized diagnostics + no stale tab name)
+test('index.js regression gates: turn-note survival, debounce, AbortController, diagnostics redaction', () => {
+    const idx = fs.readFileSync(path.join(ROOT, 'index.js'), 'utf8');
+    assert.ok(idx.includes('pendingTurnNoteToConsume && !willAutoRunA'), 'Bug #1 fix missing: MESSAGE_RECEIVED must defer turn note consume when Stage A auto-runs');
+    assert.ok(idx.includes('createDebouncedTask('), 'Bug #2 fix missing: debounced note saves');
+    assert.ok(idx.includes('draggableAbortControllers'), 'Bug #3 fix missing: AbortController cleanup in makeDraggable');
+    assert.ok(idx.includes('buildSanitizedDiagnosticReport'), 'Missing sanitized diagnostic report builder');
+    assert.ok(idx.includes('redactSecretString'), 'Missing secret redaction helper');
+    assert.equal(idx.includes('接口与规则'), false, 'Stale tab name 接口与规则 leaked in index.js');
+    assert.equal(fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8').includes('接口与规则'), false, 'Stale tab name 接口与规则 leaked in README.md');
+    assert.equal(fs.readFileSync(path.join(ROOT, 'src/prompt-presets.js'), 'utf8').includes('接口与规则'), false, 'Stale tab name 接口与规则 leaked in prompt-presets.js');
+});
+
+// 4. Stage A strict & lenient parser + configurable inspection rules
+test('stage A parser: strict validation, escalation guard, and lenient fallback', () => {
+    const validSample = `
+<rebuild_verdict>KEEP_EVOLVE</rebuild_verdict>
+<appeal_score>8</appeal_score>
+<dropoff_risk>低</dropoff_risk>
+<director_audit>
+1. 本轮节奏自然，人物交锋有看点，主角自主决断。
+2. 状态跃迁明显，无重复空转。
+3. 处于铺垫转兑现节点，张弛平衡。
+4. 角色鲜活，无保姆喂答案。
+5. 延续当前方向，下轮推进码头线索。
+</director_audit>
+<gm_director>
+[1. 后台深锁] 港务司副官暗中与走私帮勾连，计划在潮汛之夜转移账簿并灭口目击者，表面上伪装成正常例行查税，实则借查税封锁航道以掩盖失踪船货。前台暂不揭穿真实主谋。
+[2. 外部独立舞台] 巡查队与旧商会因仓储税权发生公开争执 [2/5]，即使无人插手也会引发封仓风波并波及街市物价。另一条线中老码头工会正在筹备罢工 [1/4]。
+[3. 伏笔动态轨] 账房印章残缺微痕已经埋下，本轮可选开放灵感：借验货名义旁敲侧击副官手下，或放任两方互相试探坐收渔利；若用户另开路线即作废。
+[4. 双轨追更雷达] 评分 8/10，弃坑风险低，当前处于铺垫期，可适时兑现一次扎实小破局并在日常中留人物呼吸。
+[5. 人物弧光] 副官维持礼貌但明显焦躁，老掌柜虽贪财却守底线，可在接下来提供有代价的情报交换。
+[6. 四维冷却去重] 重复盘问门卫已冷却，旧债纠纷暂时水下封存，下轮禁止原样复演。
+</gm_director>`;
+
+    const parsed = parseAndValidateDirectorResponse(validSample);
+    assert.equal(parsed.verdict, VERDICTS.KEEP_EVOLVE);
+    assert.equal(parsed.appealScore, 8);
+    assert.equal(parsed.dropoffRisk, '低');
+
+    // Public default allows bare "主角" and HP/MP unless toggled on
+    const healthDefault = inspectDirectorHealth(parsed);
+    assert.equal(healthDefault.overallOk, true);
+    const healthStrict = inspectDirectorHealth(
+        { ...parsed, directorText: `${parsed.directorText}\nHP: 100 玩家 主角` },
+        { blockPanelStats: true, blockOffscreenWords: true, blockBareProtag: true },
+    );
+    assert.equal(healthStrict.overallOk, false);
+    assert.equal(healthStrict.panelStatLeaks, 1);
+    assert.equal(healthStrict.offscreenLeaks, 1);
+    assert.equal(healthStrict.bareProtagLeaks, 1);
+
+    // Low score <=4 rejects KEEP_EVOLVE
+    assert.throws(() => parseAndValidateDirectorResponse(
+        validSample.replace('<appeal_score>8</appeal_score>', '<appeal_score>4</appeal_score>'),
+    ));
+
+    // Lenient mode accepts free-form output when users customize preset tags
+    const lenientRes = parseAndValidateDirectorResponse('自由格式导演总结，不带XML标签也能正常入库。', { lenient: true });
+    assert.ok(lenientRes.directorText.includes('自由格式'));
+    assert.equal(lenientRes.appealScore, null);
+
+    // Build user messages includes low-weight reader board
+    const msgs = buildDirectorUserMessages({ mode: 'auto', readerFeedbackXml: '<reader_feedback_board weight="low">少点压抑</reader_feedback_board>' });
+    assert.equal(msgs[0].role, 'system');
+    assert.ok(msgs[1].content.includes('reader_feedback_board'));
+});
+
+// 5. Stage B strict & lenient parser + configurable bypass
+test('stage B parser & bypass guards', () => {
+    const bp = `<chapter_blueprint>
+[拍子与潮汐]
+- 主相：铺垫 / 副相：轻兑现。冷暖平衡，一处核心主空间。
+[一核多幕实体分镜]
+- 幕1（码头茶摊｜暗流试探）：借一壶温热粗茶和湿漉漉的账单作为质感锚，承接用户输入主动核验货号，茶摊伙计只知表层风声不充当背景解说员，天平微向主动方倾斜。
+[短线现钞与长线暗扣]
+- 拿到货箱真实出库日期，轻扯旧印章残痕（0 剧透）。
+[高上限火花与反雷区]
+- 已毙第 1 反应俗套 → 本世界原生切口：改用盐税封条破损而非套路化跟踪伏击。
+[章末落点]
+- 远方钟声响起，封仓告示贴上木柱，收在干净利落的新变化余韵。
+</chapter_blueprint>`;
+    const res = parseArchitectResponse(bp);
+    assert.equal(res.sectionsPresent, 5);
+    assert.equal(inspectBlueprintHealth(res).overallOk, true);
+
+    assert.throws(() => parseArchitectResponse('抱歉，我无法协助生成该内容。'));
+    assert.equal(parseArchitectResponse('无标签自定义细纲', { rules: { lenient: true } }).blueprintText, '无标签自定义细纲');
+
+    const chat = [
+        { is_user: false, mes: '刚才触发了 [COMBAT_START] 战斗开始。' },
+        { is_user: true, mes: '我继续防御' },
+    ];
+    assert.equal(hasActiveCombat(chat, null, { architectSkipInCombat: false, combatStartRegex: '\\[COMBAT_START\\]' }), false);
+    assert.equal(hasActiveCombat(chat, null, { architectSkipInCombat: true, combatStartRegex: '\\[COMBAT_START\\]', combatEndRegex: '\\[COMBAT_END\\]' }), true);
+
+    const bypass = evaluateArchitectBypass({
+        cfg: { enabled: true, chapterArchitectEnabled: true, architectSkipInCombat: true, combatStartRegex: '\\[COMBAT_START\\]' },
+        chat,
+        type: 'normal',
+    });
+    assert.equal(bypass.bypass, true);
+    assert.equal(bypass.reason, 'active_combat');
+
+    const trigger = shouldTriggerArchitectInSettingsReady({
+        generateData: { messages: [{ role: 'user', content: '你好' }] },
+        cfg: { enabled: true, chapterArchitectEnabled: true, injectPosition: 'in_chat' },
+        generationCycleSeq: 2,
+        architectHandledCycleSeq: 1,
+        activeGenType: 'normal',
+    });
+    assert.equal(trigger.run, true);
+});
+
+// 6. API request builder: standard OpenAI default, custom extra JSON, direct fetch
+test('api builder: standard payload by default, custom extras and direct mode work', () => {
+    const standard = buildDirectorRequestBody(
+        { apiUrl: 'https://api.example.com', apiKey: 'k', model: 'gpt-4.1', reasoningEffort: 'off', transport: 'proxy' },
+        [{ role: 'user', content: 'hi' }],
+    );
+    assert.equal(standard.chat_completion_source, 'openai');
+    assert.equal(standard.reverse_proxy, 'https://api.example.com/v1');
+    assert.equal('custom_include_body' in standard, false);
+
+    const custom = buildDirectorRequestBody(
+        {
+            apiUrl: 'https://api.example.com/v1',
+            apiKey: 'k',
+            model: 'o3-mini',
+            reasoningEffort: 'medium',
+            extraBodyJson: '{"top_p":0.9}',
+            extraHeadersJson: '{"X-Test":"1"}',
+            transport: 'proxy',
+        },
+        [{ role: 'user', content: 'hi' }],
+    );
+    assert.equal(custom.chat_completion_source, 'custom');
+    assert.equal(JSON.parse(custom.custom_include_body).reasoning_effort, 'medium');
+    assert.equal(JSON.parse(custom.custom_include_body).top_p, 0.9);
+    assert.equal(JSON.parse(custom.custom_include_headers)['X-Test'], '1');
+
+    const direct = buildDirectorRequestBody(
+        { apiUrl: 'https://api.example.com/v1', apiKey: 'k', model: 'm', transport: 'direct' },
+        [{ role: 'user', content: 'hi' }],
+    );
+    assert.equal(direct.__direct, true);
+    assert.equal(direct.url, 'https://api.example.com/v1/chat/completions');
+    assert.throws(() => parseOptionalJsonObject('[1,2,3]'));
+
+    const prof = resolveApiProfile({ apiProfiles: [{ id: 'a', name: 'A', model: 'm1' }], activeProfileId: 'a' });
+    assert.equal(prof.model, 'm1');
+});
+
+// 7. Context builder: user-supplied word range, custom tags, optional telemetry
+test('context builder: configurable word range, prose tags, and optional telemetry', () => {
+    assert.equal(resolveTargetWordRange(null, { targetMinWords: 2000, targetMaxWords: 3500 }).label, '2000~3500 字');
+    assert.equal(resolveTargetWordRange(null, { targetMinWords: 0, targetMaxWords: 0 }).source, 'dynamic');
+
+    const raw = '<think>隐藏思考</think><story>第一段正文。</story><options>选项A</options>';
+    const cleaned = cleanMessageProse(raw, { settings: { proseTag: 'story', thinkingTags: 'think', skipBlockTags: 'options' } });
+    assert.equal(cleaned, '第一段正文。');
+
+    const chat = [
+        { is_user: false, mes: '开场白短文本' },
+        { is_user: true, mes: '继续' },
+        { is_user: false, mes: 'A'.repeat(240) },
+    ];
+    assert.equal(computeProseVoiceTelemetry(chat, { settings: { enableProseTelemetry: false } }).formattedXml, '');
+    assert.ok(computeProseVoiceTelemetry(chat, { settings: { enableProseTelemetry: true } }).formattedXml.includes('prose_voice_telemetry'));
+    assert.equal(computeCumulativeBookTelemetry(chat).assistantChapters, 1);
+});
+
+// 8. State store snapshots, blueprints, red alert, slot assembly
+test('state store: snapshot ring, sparkline streak, blueprint match, red alert', () => {
+    const meta = {};
+    const chat = [
+        { is_user: true, mes: '开局' },
+        { is_user: false, mes: '第1章内容足够长……' },
+        { is_user: true, mes: '继续' },
+        { is_user: false, mes: '第2章内容足够长……' },
+    ];
+    saveSnapshot(meta, { floorIndex: 1, swipeId: 0, directorText: '笔记1'.repeat(60), auditText: '1. 空转\n2. 重复', appealScore: 4, dropoffRisk: '高' });
+    saveSnapshot(meta, { floorIndex: 3, swipeId: 0, directorText: '笔记2'.repeat(60), auditText: '1. 仍旧空转', appealScore: 5, dropoffRisk: '中' });
+    const recent = resolveRecentTimelineSnapshots({ chat, chatMetadata: meta, limit: 8 });
+    assert.equal(recent.length, 2);
+    assert.equal(countConsecutiveLowScoreSnapshots(recent), 2);
+    const active = resolveActiveSnapshot({ chat, chatMetadata: meta });
+    const alert = extractSpoilerFreeRedAlert(active, { consecutiveLowCount: 2 });
+    assert.ok(alert.includes('连续 2 轮低分预警'));
+
+    saveBlueprint(meta, { userFloorIndex: 2, userFingerprint: 'fp1', contextFingerprint: 'cf1', blueprintText: '细纲正文' });
+    assert.ok(resolveBlueprintForUserMessage(meta, { floorIndex: 2, fingerprint: 'fp1' }, { expectedContextFingerprint: 'cf1' }));
+    assert.equal(resolveBlueprintForUserMessage(meta, { floorIndex: 2, fingerprint: 'fp1' }, { expectedContextFingerprint: 'cf2' }), null);
+
+    const parts = buildDirectorSlotParts(active, null, { consecutiveLowCount: 2 });
+    assert.ok(parts.combined.includes('<gm_director source="external_director"'));
+    assert.ok(parts.combined.includes('<director_red_alert'));
+
+    // 3-mode auditFeedbackMode: auto / always (full 1-5 neutral digest on high score) / never
+    const highSnap = {
+        ...active,
+        appealScore: 8,
+        dropoffRisk: '低',
+        auditText: '1. 亮点扎实\n2. 无重复\n3. 节奏舒适\n4. 人物立住了\n5. 继续保持当前走向。',
+    };
+    assert.equal(extractSpoilerFreeRedAlert(highSnap, { mode: 'auto' }), '');
+    assert.equal(extractSpoilerFreeRedAlert(active, { mode: 'never' }), '');
+    const digest = extractSpoilerFreeRedAlert(highSnap, { mode: 'always' });
+    assert.ok(digest.includes('<director_audit_digest'), 'high score always-mode must emit neutral <director_audit_digest>');
+    assert.equal(digest.includes('director_red_alert'), false, 'high score always-mode must NOT emit red alert tag');
+    assert.ok(digest.includes('4. 人物立住了') && digest.includes('5. 继续保持当前走向。'), 'always-mode must include full items 1-5');
+    const fullLow = extractSpoilerFreeRedAlert({ ...highSnap, appealScore: 4, dropoffRisk: '高' }, { mode: 'always' });
+    assert.ok(fullLow.includes('<director_red_alert') && fullLow.includes('5. 继续保持当前走向。'), 'low score always-mode keeps red alert tag with full items 1-5');
+    assert.equal(buildDirectorSlotParts(highSnap, null, { auditFeedbackMode: 'always' }).redAlertXml.includes('<director_audit_digest'), true);
+    assert.equal(buildDirectorSlotParts(highSnap, null, { auditFeedbackMode: 'auto' }).redAlertXml, '');
+});
+
+console.log(`\nALL ${passed} TESTS PASSED`);

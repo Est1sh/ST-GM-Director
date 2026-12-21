@@ -1,0 +1,328 @@
+/**
+ * Stage B Single-Chapter Architect prompt builder, strict/lenient validator, and health inspector.
+ */
+
+import { assemblePresetSystemPrompt, getActivePromptPreset } from './prompt-presets.js';
+
+const ARCHITECT_REFUSAL_RE = /(?:抱歉[，,\s]*我无法|我不能(?:满足|协助|生成|提供|撰写)|作为(?:一名|一个)?\s*(?:AI|人工智能|语言模型)|无法(?:满足|处理|生成).{0,16}(?:请求|内容|安全|政策)|I['’]?m\s+sorry,?\s+I\s+can(?:not|'t)|I\s+cannot\s+(?:fulfill|comply|assist|generate|create)|As\s+an\s+AI\b|violates?\s+(?:my|our|the)\s+(?:safety|content|usage)\s+polic)/i;
+const ARCHITECT_HOLLOW_RE = /(?:(?:内容|剧情|方案|结果|细节|后续)待定(?=[，。；\n\s]|$)|^待定(?=[，。；\n\s]|$)|同上|此处略|敬请期待|继续深锁|请自行补充|\bTBD\b|\bTODO\b|placeholder)/im;
+const ARCHITECT_PANEL_RE = /(?:\b(?:HP|MP|SP|EXP)\s*[:：=]?\s*\d+|\bLv\.?\s*\d+)/i;
+const ARCHITECT_OFFSCREEN_RE = /(?:玩家|屏幕外操纵者|回合指令|游戏回合|<input>)/;
+const ARCHITECT_PROTAG_ALLOWED_RE = /去主角化|无主角光环|主角光环|主角中心|打破主角|反主角|并非[^。\n]{0,12}主角|不是[^。\n]{0,10}主角/g;
+
+export const ARCHITECT_SECTION_MARKERS = Object.freeze([
+    { key: 'tide', label: '拍子与潮汐', re: /\[拍子与潮汐\]/ },
+    { key: 'beats', label: '一核多幕实体分镜', re: /\[一核多幕实体分镜\]/ },
+    { key: 'payoff', label: '短线现钞与长线暗扣', re: /\[短线现钞与长线暗扣\]/ },
+    { key: 'sparks', label: '高上限火花与反雷区', re: /\[高上限火花与反雷区\]/ },
+    { key: 'ending', label: '章末落点', re: /\[章末落点\]/ },
+]);
+
+export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, preset = null } = {}) {
+    const activePreset = preset || getActivePromptPreset(settings);
+    const systemPrompt = assemblePresetSystemPrompt(activePreset, 'stageB');
+
+    const minBp = Number(settings.blueprintIdealMinChars) || 400;
+    const maxBp = Number(settings.blueprintIdealMaxChars) || 1400;
+
+    const sections = [
+        `【任务模式：单章细纲精排 STAGE B】请仅针对接下来这一单章，输出约 ${minBp}~${maxBp} 字紧凑纯骨架 <chapter_blueprint>...</chapter_blueprint>（不给过往章节打分、不重写全卷大纲、不透传后台底牌）。`,
+    ];
+
+    const wr = contextBundle.targetWordRange;
+    if (wr && wr.label) {
+        const densityGuide = wr.densityTier === 'compact'
+            ? '体量偏紧凑，单幕或少数核心幕写透，平淡过渡用蒙太奇'
+            : wr.densityTier === 'epic'
+                ? '体量宽裕，每幕可从容写深并留足器物与人物呼吸'
+                : wr.densityTier === 'standard'
+                    ? '目标正文体量充实（扩写交给主模型），细纲保持紧凑骨节'
+                    : '依目标篇幅弹性把控每幕深度';
+        sections.push(`=== 目标正文篇幅标尺 ===\n目标正文篇幅：${wr.label}（${densityGuide}）`);
+    }
+
+    if (contextBundle.openingPhase === true) {
+        const pureChars = Number(contextBundle.openingPhaseChars) || 0;
+        sections.push(
+            `=== 本章阶段信号：展现期（开篇） ===\n当前累计净正文约 ${pureChars.toLocaleString('en-US')} 字，处于开篇阶段且无受压历史，不计欠爽。默认以“展现”为主相（可兼轻量铺垫），把篇幅留给有反差、人物火花与原生异质细节的核心场。`,
+        );
+    }
+    if (contextBundle.bookTelemetry?.formattedXml) {
+        sections.push(contextBundle.bookTelemetry.formattedXml);
+    }
+    if (Array.isArray(contextBundle.proseVoiceTelemetry?.alerts) && contextBundle.proseVoiceTelemetry.alerts.length > 0) {
+        sections.push(`=== 上章客观读感告警（仅供避坑） ===\n- ${contextBundle.proseVoiceTelemetry.alerts.join(' ｜ ')}`);
+    }
+    if (contextBundle.redAlertXml) {
+        const isDigest = String(contextBundle.redAlertXml).includes('<director_audit_digest');
+        sections.push(isDigest
+            ? `=== 上轮客观审校摘要（保持优点、微调不足，勿推翻顺跑节奏） ===\n${contextBundle.redAlertXml}`
+            : `=== 上轮红警提醒（仅供结构破冰，严禁破坏放松/亲密意向） ===\n${contextBundle.redAlertXml}`);
+    }
+    if (contextBundle.macroDirectorText) {
+        const m = contextBundle.macroMeta;
+        const head = m
+            ? `当前宏观 <gm_director>（基于 #${m.floorIndex} 楼，裁决 ${m.verdict}，评分 ${m.appealScore ?? '未评'}）`
+            : '当前宏观 <gm_director>';
+        sections.push(`=== ${head}（[1.] 仅供保一致，禁透传至前台明揭） ===\n${contextBundle.macroDirectorText}`);
+    } else {
+        sections.push('=== 当前宏观 <gm_director> ===\n（尚无宏观笔记，请直接基于设定与本轮输入精排本章细纲）');
+    }
+    if (contextBundle.cardSummary) {
+        sections.push(`=== 当前角色/世界卡摘要 ===\n${contextBundle.cardSummary}`);
+    }
+    if (contextBundle.personaSummary) {
+        sections.push(`=== {{user}} 设定档案（仅作底色边界，禁预设抉择） ===\n${contextBundle.personaSummary}`);
+    }
+    if (contextBundle.worldbookBundle?.text) {
+        const wb = contextBundle.worldbookBundle;
+        sections.push(`=== 角色绑定世界书（蓝灯 ${wb.blueCount} 条 / 绿灯 ${wb.greenCount} 条） ===\n${wb.text}`);
+    }
+    if (contextBundle.mvuSummary) {
+        sections.push(`=== 当前状态变量快照（只读参考） ===\n${contextBundle.mvuSummary}`);
+    }
+    if (contextBundle.history?.text) {
+        sections.push(`=== 最近已定稿正文脉络（楼层：${contextBundle.history.includedFloors.join(', ')}） ===\n${contextBundle.history.text}`);
+    }
+    if (contextBundle.readerFeedbackXml) {
+        sections.push(contextBundle.readerFeedbackXml);
+    }
+
+    const impulse = String(contextBundle.userImpulse || '').trim();
+    sections.push(`=== 本轮用户最新输入（必须诚实承接） ===\n${impulse || '（空）'}`);
+
+    return [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: sections.join('\n\n') },
+    ];
+}
+
+function stripOuterCodeFences(raw) {
+    let text = String(raw ?? '').replace(/<think\b[^>]*>[\s\S]*?<\/think\s*>/gi, '').trim();
+    const fenceMatch = /^```(?:xml|markdown|md|html|text)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(text);
+    if (fenceMatch) return fenceMatch[1].trim();
+    const embeddedFence = /```(?:xml|markdown|md|html|text)?\s*\r?\n([\s\S]*?<chapter_blueprint\b[\s\S]*?<\/chapter_blueprint\s*>[\s\S]*?)\r?\n```/i.exec(text);
+    if (embeddedFence) return embeddedFence[1].trim();
+    return text;
+}
+
+export function validateArchitectBlueprint(innerText, rules = {}) {
+    const text = String(innerText ?? '').trim();
+    const issues = [];
+    const maxAllowed = Math.max(800, Number(rules.blueprintHardMaxChars) || 4000);
+    const lenient = Boolean(rules.lenient);
+    const checkPanel = Boolean(rules.blockPanelStats);
+    const checkOffscreen = Boolean(rules.blockOffscreenWords);
+    const checkProtag = Boolean(rules.blockBareProtag);
+
+    if (!text) {
+        issues.push('细纲内容为空');
+        return { ok: false, issues, sectionsPresent: 0, sectionsTotal: ARCHITECT_SECTION_MARKERS.length };
+    }
+    if (ARCHITECT_REFUSAL_RE.test(text)) {
+        issues.push('命中模型拒答话术，已拦截');
+    }
+    if (!lenient) {
+        if (text.length < 80) issues.push(`细纲过短（仅 ${text.length} 字）`);
+        if (text.length > maxAllowed) issues.push(`细纲超长（${text.length} 字，上限 ${maxAllowed} 字）`);
+        if (ARCHITECT_HOLLOW_RE.test(text)) issues.push('包含空壳占位词（如待定/同上/TBD）');
+        if (checkPanel && ARCHITECT_PANEL_RE.test(text)) issues.push('包含禁用游戏面板数值（HP/MP/SP/EXP/Lv）');
+        if (checkOffscreen && ARCHITECT_OFFSCREEN_RE.test(text)) issues.push('包含戏外称谓（玩家/<input>/回合指令）');
+        if (checkProtag && /主角/.test(text.replace(ARCHITECT_PROTAG_ALLOWED_RE, ''))) {
+            issues.push('包含裸“主角”称谓');
+        }
+    }
+
+    let sectionsPresent = 0;
+    const missingSections = [];
+    for (const sec of ARCHITECT_SECTION_MARKERS) {
+        if (sec.re.test(text)) sectionsPresent++;
+        else missingSections.push(sec.label);
+    }
+    if (!lenient && sectionsPresent < 3) {
+        issues.push(`缺少核心栏位（${sectionsPresent}/${ARCHITECT_SECTION_MARKERS.length}，缺失：${missingSections.join('、')}）`);
+    }
+
+    return {
+        ok: issues.length === 0,
+        issues,
+        sectionsPresent,
+        sectionsTotal: ARCHITECT_SECTION_MARKERS.length,
+    };
+}
+
+export function parseArchitectResponse(rawContent, { reasoningText = '', rules = {} } = {}) {
+    const raw = String(rawContent ?? '').trim();
+    if (!raw) {
+        const err = new Error('单章细纲模型返回为空');
+        err.isValidationError = true;
+        err.issues = ['模型返回为空'];
+        throw err;
+    }
+    const unwrapped = stripOuterCodeFences(raw);
+    if (ARCHITECT_REFUSAL_RE.test(unwrapped) && !/<chapter_blueprint\b/i.test(unwrapped)) {
+        const err = new Error('单章细纲触发模型拒答，已拦截丢弃');
+        err.isValidationError = true;
+        err.isRefusal = true;
+        err.issues = ['模型拒答或安全拒绝'];
+        throw err;
+    }
+    const tagMatch = /<chapter_blueprint\b[^>]*>([\s\S]*?)<\/chapter_blueprint\s*>/i.exec(unwrapped);
+    if (!tagMatch && !rules.lenient) {
+        const err = new Error('缺少完整闭合的 <chapter_blueprint>...</chapter_blueprint> 标签');
+        err.isValidationError = true;
+        err.issues = ['缺少完整闭合的 <chapter_blueprint>...</chapter_blueprint> 标签'];
+        throw err;
+    }
+    const blueprintText = String(tagMatch ? tagMatch[1] : unwrapped).trim();
+    const check = validateArchitectBlueprint(blueprintText, rules);
+    if (!check.ok) {
+        const err = new Error(`单章细纲未通过校验：${check.issues.join('；')}`);
+        err.isValidationError = true;
+        err.issues = check.issues;
+        throw err;
+    }
+    return {
+        blueprintText,
+        reasoningText: String(reasoningText ?? '').trim(),
+        sectionsPresent: check.sectionsPresent,
+        sectionsTotal: check.sectionsTotal,
+        chars: blueprintText.length,
+    };
+}
+
+export function appendArchitectRetryFeedback(baseMessages = [], issues = [], attempt = 1) {
+    const list = (Array.isArray(issues) ? issues : [String(issues || '格式不符')])
+        .map(s => String(s || '').trim())
+        .filter(Boolean);
+    const feedback = [
+        `【系统格式校验退回 · 第 ${attempt} 次修正重试】`,
+        '上一版输出未通过单章细纲校验，原因如下：',
+        ...list.map((item, idx) => `${idx + 1}. ${item}`),
+        '请仅输出单一完整闭合的 <chapter_blueprint>...</chapter_blueprint> 块，不加代码块围栏或寒暄说明。',
+    ].join('\n');
+
+    const cloned = baseMessages.map(m => ({ ...m }));
+    for (let i = cloned.length - 1; i >= 0; i--) {
+        if (cloned[i].role === 'user' && typeof cloned[i].content === 'string') {
+            const stripped = cloned[i].content.replace(/\n\n【系统格式校验退回 · 第 \d+ 次修正重试】[\s\S]*$/, '');
+            cloned[i].content = `${stripped}\n\n${feedback}`;
+            return cloned;
+        }
+    }
+    cloned.push({ role: 'user', content: feedback });
+    return cloned;
+}
+
+export function inspectBlueprintHealth(blueprint = null, rules = {}) {
+    const minIdeal = Number(rules.blueprintIdealMinChars) || 400;
+    const maxIdeal = Number(rules.blueprintIdealMaxChars) || 1500;
+    if (!blueprint || !String(blueprint.blueprintText || '').trim()) {
+        return {
+            hasBlueprint: false,
+            overallOk: false,
+            chars: 0,
+            inIdealRange: false,
+            reasoningChars: 0,
+            sectionsPresent: 0,
+            sectionsTotal: ARCHITECT_SECTION_MARKERS.length,
+            sections: ARCHITECT_SECTION_MARKERS.map(sec => ({
+                key: sec.key,
+                label: sec.label,
+                present: false,
+                chars: 0,
+                minChars: 30,
+                ok: false,
+            })),
+            beatCount: 0,
+            hollowHits: 0,
+            metaLeaks: 0,
+            offscreenLeaks: 0,
+            bareProtagLeaks: 0,
+            refusalHits: 0,
+            issuesCount: 0,
+            phaseLabel: '',
+            targetWordLabel: '',
+            latencyMs: 0,
+            attempts: 0,
+            triggerSource: '',
+            contextStats: null,
+        };
+    }
+
+    const text = String(blueprint.blueprintText || '').trim();
+    const reasoningChars = String(blueprint.reasoningText || '').trim().length;
+    const validation = validateArchitectBlueprint(text, rules);
+
+    const foundHeaders = [];
+    for (const sec of ARCHITECT_SECTION_MARKERS) {
+        const m = sec.re.exec(text);
+        if (m) foundHeaders.push({ key: sec.key, start: m.index, bodyStart: m.index + m[0].length });
+    }
+    foundHeaders.sort((a, b) => a.start - b.start);
+    const charByKey = new Map();
+    for (let i = 0; i < foundHeaders.length; i++) {
+        const cur = foundHeaders[i];
+        const end = i + 1 < foundHeaders.length ? foundHeaders[i + 1].start : text.length;
+        charByKey.set(cur.key, text.slice(cur.bodyStart, end).trim().length);
+    }
+
+    const minCharsMap = { tide: 30, beats: 120, payoff: 40, sparks: 40, ending: 30 };
+    const sections = ARCHITECT_SECTION_MARKERS.map(sec => {
+        const present = charByKey.has(sec.key);
+        const chars = charByKey.get(sec.key) || 0;
+        const minChars = minCharsMap[sec.key] || 30;
+        return { key: sec.key, label: sec.label, present, chars, minChars, ok: present && chars >= minChars };
+    });
+
+    const beatMatches = text.match(/(?:^|\n)\s*[-*•]?\s*幕\s*[1-9一二三四五六七八九]/g);
+    const beatCount = beatMatches ? beatMatches.length : 0;
+
+    let phaseLabel = '';
+    const tideStart = text.indexOf('[拍子与潮汐]');
+    if (tideStart >= 0) {
+        const tokens = [...text.slice(tideStart, tideStart + 180).matchAll(/(展现|铺垫|兑现|余波)/g)].map(m => m[1]);
+        const unique = [...new Set(tokens)];
+        if (unique.length >= 2) phaseLabel = `${unique[0]} / ${unique[1]}`;
+        else if (unique.length === 1) phaseLabel = unique[0];
+    }
+
+    const countMatches = (re, src) => {
+        const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+        return (src.match(g) || []).length;
+    };
+    const hollowHits = countMatches(ARCHITECT_HOLLOW_RE, text);
+    const metaLeaks = rules.blockPanelStats ? countMatches(ARCHITECT_PANEL_RE, text) : 0;
+    const offscreenLeaks = rules.blockOffscreenWords ? countMatches(ARCHITECT_OFFSCREEN_RE, text) : 0;
+    const bareProtagLeaks = rules.blockBareProtag ? countMatches(/主角/, text.replace(ARCHITECT_PROTAG_ALLOWED_RE, '')) : 0;
+    const refusalHits = countMatches(ARCHITECT_REFUSAL_RE, text);
+
+    const chars = text.length;
+    const inIdealRange = chars >= minIdeal && chars <= maxIdeal;
+    const sectionsPresent = sections.filter(s => s.present).length;
+    const overallOk = validation.ok && hollowHits === 0 && refusalHits === 0 && metaLeaks === 0 && offscreenLeaks === 0 && bareProtagLeaks === 0;
+
+    return {
+        hasBlueprint: true,
+        overallOk,
+        chars,
+        inIdealRange,
+        reasoningChars,
+        sectionsPresent,
+        sectionsTotal: ARCHITECT_SECTION_MARKERS.length,
+        sections,
+        beatCount,
+        hollowHits,
+        metaLeaks,
+        offscreenLeaks,
+        bareProtagLeaks,
+        refusalHits,
+        issuesCount: validation.issues.length,
+        phaseLabel,
+        targetWordLabel: String(blueprint.targetWordLabel || '').trim(),
+        latencyMs: Math.max(0, Number(blueprint.latencyMs) || 0),
+        attempts: Math.max(0, Number(blueprint.attempts) || 0),
+        triggerSource: String(blueprint.triggerSource || '').trim(),
+        contextStats: blueprint.contextStats && typeof blueprint.contextStats === 'object' ? { ...blueprint.contextStats } : null,
+    };
+}

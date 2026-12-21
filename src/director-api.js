@@ -1,0 +1,479 @@
+/**
+ * Generic OpenAI-compatible API client for ST-GM-Director (Public).
+ *
+ * - Defaults to standard OpenAI-compatible payload (zero non-standard params unless enabled).
+ * - Supports SillyTavern backend proxy (zero CORS) AND optional direct browser fetch.
+ * - Supports multiple named API profiles (separate endpoints/models for Stage A & Stage B).
+ * - Supports optional custom extra body JSON and extra headers JSON.
+ * - Supports SSE streaming capturing both `reasoning_content` and `content`.
+ */
+
+const ST_GENERATE_URL = '/api/backends/chat-completions/generate';
+const ST_STATUS_URL = '/api/backends/chat-completions/status';
+
+export class DirectorApiError extends Error {
+    constructor(message, { status = undefined, retryable = true } = {}) {
+        super(message);
+        this.name = 'DirectorApiError';
+        this.status = status;
+        this.retryable = retryable;
+    }
+}
+
+export function normalizeBaseUrl(url) {
+    const u = String(url ?? '').trim().replace(/\/+$/, '');
+    if (!u) return '';
+    if (/\/chat\/completions$/i.test(u)) return u.replace(/\/chat\/completions$/i, '');
+    if (/\/models$/i.test(u)) return u.replace(/\/models$/i, '');
+    if (/^https?:\/\/[^/?#]+$/i.test(u)) return `${u}/v1`;
+    return u;
+}
+
+function alternateBaseUrl(url) {
+    return /\/v1$/i.test(url) ? url.replace(/\/v1$/i, '') : `${url}/v1`;
+}
+
+export function parseOptionalJsonObject(raw, fieldLabel = 'JSON') {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed) return {};
+    let parsed;
+    try {
+        parsed = JSON.parse(trimmed);
+    } catch {
+        throw new DirectorApiError(`${fieldLabel} 格式无效，请填写合法 JSON 对象`, { retryable: false });
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new DirectorApiError(`${fieldLabel} 必须是 JSON 对象（如 {"key":"value"}）`, { retryable: false });
+    }
+    return parsed;
+}
+
+export function extractModelIdsFromResponse(data) {
+    const rawList = Array.isArray(data?.data)
+        ? data.data
+        : Array.isArray(data?.models)
+            ? data.models
+            : Array.isArray(data)
+                ? data
+                : [];
+    const seen = new Set();
+    const ids = [];
+    for (const item of rawList) {
+        const id = typeof item === 'string'
+            ? item.trim()
+            : String(item?.id || item?.name || '').trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        ids.push(id);
+    }
+    ids.sort((a, b) => a.localeCompare(b));
+    return ids;
+}
+
+export function createDefaultApiProfile(overrides = {}) {
+    return {
+        id: overrides.id || 'default',
+        name: overrides.name || '默认接口配置',
+        apiUrl: String(overrides.apiUrl || ''),
+        apiKey: String(overrides.apiKey || ''),
+        model: String(overrides.model || ''),
+        transport: overrides.transport === 'direct' ? 'direct' : 'proxy', // proxy | direct
+        reasoningEffort: ['off', 'low', 'medium', 'high'].includes(overrides.reasoningEffort)
+            ? overrides.reasoningEffort
+            : 'off',
+        extraHeadersJson: String(overrides.extraHeadersJson || ''),
+        extraBodyJson: String(overrides.extraBodyJson || ''),
+    };
+}
+
+export function resolveApiProfile(settings = {}, profileId = '') {
+    const profiles = Array.isArray(settings.apiProfiles) && settings.apiProfiles.length > 0
+        ? settings.apiProfiles
+        : [createDefaultApiProfile({
+            id: 'default',
+            name: '默认接口配置',
+            apiUrl: settings.apiUrl || '',
+            apiKey: settings.apiKey || '',
+            model: settings.model || '',
+            reasoningEffort: settings.reasoningEffort || 'off',
+        })];
+    const targetId = String(profileId || settings.activeProfileId || 'default');
+    return profiles.find(p => p && p.id === targetId) || profiles[0];
+}
+
+export function buildDirectorRequestBody(config, messages) {
+    const baseUrl = normalizeBaseUrl(config.apiUrl);
+    if (!baseUrl) {
+        throw new DirectorApiError('请先填写 API Base URL', { retryable: false });
+    }
+    const model = String(config.model || '').trim();
+    if (!model) {
+        throw new DirectorApiError('请先填写或拉取模型名称', { retryable: false });
+    }
+
+    const extraBody = parseOptionalJsonObject(config.extraBodyJson, '自定义请求体');
+    const extraHeaders = parseOptionalJsonObject(config.extraHeadersJson, '自定义请求头');
+    const effort = String(config.reasoningEffort || 'off').trim().toLowerCase();
+    const useEffort = ['low', 'medium', 'high'].includes(effort);
+    const bodyExtras = { ...extraBody };
+    if (useEffort && bodyExtras.reasoning_effort === undefined) {
+        bodyExtras.reasoning_effort = effort;
+    }
+
+    const common = {
+        model,
+        messages,
+        temperature: Number.isFinite(Number(config.temperature)) ? Number(config.temperature) : 0.7,
+        max_tokens: Number.isFinite(Number(config.maxTokens)) ? Math.max(512, Math.floor(Number(config.maxTokens))) : 8192,
+        stream: config.stream !== false,
+    };
+
+    if (config.transport === 'direct') {
+        return {
+            __direct: true,
+            url: `${baseUrl}/chat/completions`,
+            headers: {
+                'Content-Type': 'application/json',
+                ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
+                ...extraHeaders,
+            },
+            payload: { ...common, ...bodyExtras },
+        };
+    }
+
+    const hasCustomFields = Object.keys(bodyExtras).length > 0 || Object.keys(extraHeaders).length > 0;
+    if (hasCustomFields) {
+        const headers = {
+            ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
+            ...extraHeaders,
+        };
+        return {
+            chat_completion_source: 'custom',
+            custom_url: baseUrl,
+            custom_include_headers: JSON.stringify(headers),
+            custom_include_body: JSON.stringify(bodyExtras),
+            ...common,
+        };
+    }
+
+    return {
+        chat_completion_source: 'openai',
+        reverse_proxy: baseUrl,
+        proxy_password: config.apiKey || '',
+        ...common,
+    };
+}
+
+export function extractContentAndReasoningFromJson(data) {
+    if (typeof data === 'string') return { content: data.trim(), reasoning: '' };
+    if (!data || typeof data !== 'object') return { content: '', reasoning: '' };
+    const choice = data.choices?.[0];
+    let content = '';
+    let reasoning = '';
+
+    if (choice) {
+        if (typeof choice.message?.content === 'string') content = choice.message.content;
+        else if (Array.isArray(choice.message?.content)) {
+            content = choice.message.content.map(p => (typeof p === 'string' ? p : p?.text ?? '')).join('');
+        } else if (typeof choice.text === 'string') {
+            content = choice.text;
+        }
+        if (typeof choice.message?.reasoning_content === 'string') {
+            reasoning = choice.message.reasoning_content;
+        } else if (typeof choice.message?.reasoning === 'string') {
+            reasoning = choice.message.reasoning;
+        }
+    } else if (typeof data.content === 'string') {
+        content = data.content;
+    }
+
+    return { content: content.trim(), reasoning: reasoning.trim() };
+}
+
+export function parseSseLine(line) {
+    const trimmed = String(line ?? '').trim();
+    if (!trimmed || !trimmed.startsWith('data:')) return null;
+    const payload = trimmed.slice(5).trim();
+    if (!payload || payload === '[DONE]') return { done: true };
+    let json;
+    try {
+        json = JSON.parse(payload);
+    } catch {
+        return null;
+    }
+    if (json?.error) {
+        const msg = typeof json.error === 'string' ? json.error : json.error.message || '流式接口返回错误';
+        throw new DirectorApiError(msg);
+    }
+    const delta = json?.choices?.[0]?.delta;
+    const msgObj = json?.choices?.[0]?.message;
+    const contentChunk = typeof delta?.content === 'string'
+        ? delta.content
+        : typeof msgObj?.content === 'string'
+            ? msgObj.content
+            : typeof json?.choices?.[0]?.text === 'string'
+                ? json.choices[0].text
+                : '';
+    const reasoningChunk = typeof delta?.reasoning_content === 'string'
+        ? delta.reasoning_content
+        : typeof delta?.reasoning === 'string'
+            ? delta.reasoning
+            : typeof msgObj?.reasoning_content === 'string'
+                ? msgObj.reasoning_content
+                : typeof msgObj?.reasoning === 'string'
+                    ? msgObj.reasoning
+                    : '';
+    return { done: false, contentChunk, reasoningChunk };
+}
+
+export async function readSseDirectorStream(resp, { onProgress = null } = {}) {
+    const reader = resp.body?.getReader();
+    if (!reader) {
+        const data = await resp.json().catch(() => null);
+        return extractContentAndReasoningFromJson(data);
+    }
+    const decoder = new TextDecoder();
+    let buf = '';
+    let content = '';
+    let reasoning = '';
+    let finished = false;
+
+    const handleLine = line => {
+        const parsed = parseSseLine(line);
+        if (!parsed || parsed.done) return;
+        if (parsed.reasoningChunk) reasoning += parsed.reasoningChunk;
+        if (parsed.contentChunk) content += parsed.contentChunk;
+        if ((parsed.reasoningChunk || parsed.contentChunk) && typeof onProgress === 'function') {
+            try {
+                onProgress({ contentChars: content.length, reasoningChars: reasoning.length });
+            } catch {
+                // Ignore progress errors
+            }
+        }
+    };
+
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const lines = buf.split('\n');
+            buf = lines.pop() ?? '';
+            for (const line of lines) handleLine(line);
+        }
+        buf += decoder.decode();
+        if (buf) {
+            for (const line of buf.split('\n')) handleLine(line);
+        }
+        finished = true;
+    } finally {
+        if (!finished) reader.cancel().catch(() => {});
+    }
+
+    return { content: content.trim(), reasoning: reasoning.trim() };
+}
+
+export async function fetchDirectorModels({
+    apiUrl,
+    apiKey,
+    transport = 'proxy',
+    extraHeadersJson = '',
+    timeoutSec = 25,
+    getRequestHeaders = null,
+    fetchImpl = fetch,
+} = {}) {
+    const baseUrl = normalizeBaseUrl(apiUrl);
+    if (!baseUrl) throw new DirectorApiError('请先填写 API Base URL 再拉取模型', { retryable: false });
+    const extraHeaders = parseOptionalJsonObject(extraHeadersJson, '自定义请求头');
+
+    const tryFetch = async url => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), Math.max(5000, timeoutSec * 1000));
+        try {
+            const resp = transport === 'direct'
+                ? await fetchImpl(`${url}/models`, {
+                    method: 'GET',
+                    headers: {
+                        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+                        ...extraHeaders,
+                    },
+                    signal: ctrl.signal,
+                })
+                : await fetchImpl(ST_STATUS_URL, {
+                    method: 'POST',
+                    headers: typeof getRequestHeaders === 'function' ? getRequestHeaders() : { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        chat_completion_source: 'openai',
+                        reverse_proxy: url,
+                        proxy_password: apiKey || '',
+                    }),
+                    signal: ctrl.signal,
+                });
+            if (!resp.ok) {
+                const txt = await resp.text().catch(() => '');
+                throw new DirectorApiError(`拉取模型失败 (${resp.status}): ${txt.slice(0, 180)}`, { status: resp.status, retryable: resp.status >= 500 });
+            }
+            const data = await resp.json();
+            if (data?.error) {
+                throw new DirectorApiError(typeof data.error === 'string' ? data.error : data.error.message || '接口返回错误', { retryable: false });
+            }
+            return extractModelIdsFromResponse(data);
+        } finally {
+            clearTimeout(timer);
+        }
+    };
+
+    const models = await tryFetch(baseUrl).catch(async err => {
+        const alt = alternateBaseUrl(baseUrl);
+        if (alt !== baseUrl) return tryFetch(alt);
+        throw err;
+    });
+    if (models.length === 0) {
+        const alt = alternateBaseUrl(baseUrl);
+        if (alt !== baseUrl) {
+            const altModels = await tryFetch(alt).catch(() => []);
+            if (altModels.length > 0) return altModels;
+        }
+    }
+    return models;
+}
+
+export async function testDirectorConnection(config, { getRequestHeaders = null, fetchImpl = fetch } = {}) {
+    const startAt = Date.now();
+    const res = await singleGenerateCall(
+        { ...config, maxTokens: 512, stream: false, timeoutSec: Math.min(30, Number(config.timeoutSec) || 25) },
+        [{ role: 'user', content: 'Ping. Reply with OK.' }],
+        { getRequestHeaders, fetchImpl },
+    );
+    return {
+        ok: true,
+        latencyMs: Date.now() - startAt,
+        replyPreview: String(res.content || '').slice(0, 60),
+    };
+}
+
+async function singleGenerateCall(config, messages, { signal, getRequestHeaders, onProgress, fetchImpl = fetch } = {}) {
+    const built = buildDirectorRequestBody(config, messages);
+    const timeoutSec = Math.max(15, Math.min(600, Number(config.timeoutSec) || 120));
+    const ctrl = new AbortController();
+    let timedOut = false;
+
+    const onExtAbort = () => ctrl.abort();
+    if (signal?.aborted) onExtAbort();
+    else signal?.addEventListener('abort', onExtAbort, { once: true });
+
+    const timer = setTimeout(() => {
+        timedOut = true;
+        ctrl.abort();
+    }, timeoutSec * 1000);
+
+    try {
+        const isDirect = Boolean(built.__direct);
+        const targetUrl = isDirect ? built.url : ST_GENERATE_URL;
+        const headers = isDirect
+            ? built.headers
+            : (typeof getRequestHeaders === 'function' ? getRequestHeaders() : { 'Content-Type': 'application/json' });
+        const payload = isDirect ? built.payload : built;
+
+        const resp = await fetchImpl(targetUrl, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(payload),
+            signal: ctrl.signal,
+        });
+        if (!resp.ok) {
+            const txt = await resp.text().catch(() => '');
+            const retryable = resp.status === 429 || resp.status >= 500 || resp.status === 408;
+            throw new DirectorApiError(`请求失败 (${resp.status}): ${txt.slice(0, 220)}`, { status: resp.status, retryable });
+        }
+        const ctype = String(resp.headers?.get?.('content-type') || '').toLowerCase();
+        if (payload.stream && ctype.includes('text/event-stream')) {
+            return await readSseDirectorStream(resp, { onProgress });
+        }
+        const rawBodyText = await resp.text().catch(() => '');
+        let data;
+        try {
+            data = JSON.parse(rawBodyText);
+        } catch {
+            data = { content: rawBodyText };
+        }
+        if (data?.error) {
+            throw new DirectorApiError(typeof data.error === 'string' ? data.error : data.error.message || 'API 返回错误');
+        }
+        return extractContentAndReasoningFromJson(data);
+    } catch (err) {
+        if (timedOut) throw new DirectorApiError(`请求超时 (>${timeoutSec}s)`, { retryable: true });
+        if (ctrl.signal.aborted) throw new DirectorApiError('请求已取消', { retryable: false });
+        if (err instanceof DirectorApiError) throw err;
+        throw new DirectorApiError(err?.message || String(err), { retryable: true });
+    } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onExtAbort);
+    }
+}
+
+export async function callDirectorWithRetry(config, messages, {
+    validateAndParse = null,
+    onBuildRetryMessages = null,
+    signal = null,
+    getRequestHeaders = null,
+    onProgress = null,
+    onRetry = null,
+    fetchImpl = fetch,
+    sleepFn = ms => new Promise(resolve => setTimeout(resolve, ms)),
+    baseDelayMs = 2000,
+} = {}) {
+    const maxRetries = Math.max(0, Math.min(5, Math.floor(Number(config.autoRetryCount ?? 2))));
+    let lastError = null;
+    const startAt = Date.now();
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        if (signal?.aborted) {
+            throw new DirectorApiError('请求已取消', { retryable: false });
+        }
+        let attemptMessages = messages;
+        if (attempt > 0) {
+            const delayMs = baseDelayMs * (2 ** (attempt - 1));
+            if (typeof onRetry === 'function') {
+                onRetry({
+                    attempt,
+                    maxRetries,
+                    delayMs,
+                    reason: lastError?.message || '未知错误',
+                    isValidationError: Boolean(lastError?.isValidationError),
+                });
+            }
+            if (typeof onBuildRetryMessages === 'function' && lastError?.isValidationError) {
+                attemptMessages = onBuildRetryMessages(messages, lastError, attempt) || messages;
+            }
+            await sleepFn(delayMs);
+            if (signal?.aborted) {
+                throw new DirectorApiError('请求已取消', { retryable: false });
+            }
+        }
+        try {
+            const result = await singleGenerateCall(config, attemptMessages, {
+                signal,
+                getRequestHeaders,
+                onProgress,
+                fetchImpl,
+            });
+            const parsed = typeof validateAndParse === 'function'
+                ? validateAndParse(result.content, result.reasoning)
+                : result;
+            return {
+                parsed,
+                rawContent: result.content,
+                rawReasoning: result.reasoning,
+                attempts: attempt + 1,
+                latencyMs: Date.now() - startAt,
+            };
+        } catch (err) {
+            lastError = err;
+            if (err instanceof DirectorApiError && !err.retryable) break;
+            if (attempt >= maxRetries) break;
+        }
+    }
+
+    throw lastError || new DirectorApiError('调用失败');
+}

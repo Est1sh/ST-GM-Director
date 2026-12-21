@@ -1,0 +1,118 @@
+/**
+ * Reader Feedback / Editor Directive Board ("读者便签 / 编辑指令") state & formatter.
+ *
+ * Design principles:
+ * - Isolated per chat under `chatMetadata.st_gm_director_public.readerNote`,
+ *   with an optional global fallback stored inside `extension_settings`.
+ * - Reuses the single `<reader_feedback_board>` outer tag with explicit `weight`:
+ *   - `low` (default): Casual audience commentary; model freely accepts or ignores.
+ *   - `high`: Editorial direction mandate; model prioritizes steering plot/tone toward
+ *     the requested direction while weaving it naturally through valid causality.
+ * - Supports `turn` (auto-disables after one send cycle) and `persistent` scopes.
+ */
+
+import { ensureChatStore, METADATA_KEY } from './state-store.js';
+
+export const DEFAULT_READER_NOTE_WRAPPER = [
+    '【低权重 · 读者评论区留言板（仅供灵感参考，非硬性指令）】',
+    '可以把你自己理解为正在连载这部作品的作家，以下是读者最近在评论区留下的随口许愿、偏好与评价（比如想看的桥段类型、觉得好看或不好看的点、节奏建议等）：',
+    '— 采纳权 100% 在你：觉得自然契合当下因果与人物性格就巧妙融合或变奏；觉得不合适、会破坏逻辑/人味/既定节奏，完全可以忽略或延后处理，绝不为了迎合留言生硬掰剧情。',
+].join('\n');
+
+export const DEFAULT_EDITOR_NOTE_WRAPPER = [
+    '【高权重 · 编辑部硬性方向指令（须优先落实执行）】',
+    '可以把你自己理解为正在连载这部作品的作家，以下是责任编辑发来的正式创作方向要求。这不是随口留言，而是明确的后续剧情与口味调整指令：',
+    '— 接下来必须在剧情编排、情绪基调或场景取舍上主动朝该方向落实，不得擅自忽略、敷衍或无限延后；落地时仍须尊重既有硬事实、人物动机与自然因果过渡，严禁靠突兀吃书或机械突变硬掰。',
+].join('\n');
+
+export function normalizeReaderNote(raw = null) {
+    if (!raw || typeof raw !== 'object') {
+        return { enabled: false, scope: 'turn', weight: 'low', content: '', updatedAt: 0 };
+    }
+    const scope = raw.scope === 'persistent' ? 'persistent' : 'turn';
+    const weight = raw.weight === 'high' ? 'high' : 'low';
+    return {
+        enabled: Boolean(raw.enabled),
+        scope,
+        weight,
+        content: String(raw.content ?? ''),
+        updatedAt: Math.max(0, Number(raw.updatedAt) || 0),
+    };
+}
+
+export function getChatReaderNote(chatMetadata) {
+    if (!chatMetadata || typeof chatMetadata !== 'object') {
+        return normalizeReaderNote(null);
+    }
+    return normalizeReaderNote(chatMetadata?.[METADATA_KEY]?.readerNote);
+}
+
+export function saveChatReaderNote(chatMetadata, patch = {}) {
+    const store = ensureChatStore(chatMetadata);
+    const cur = normalizeReaderNote(store.readerNote);
+    const next = normalizeReaderNote({
+        ...cur,
+        ...patch,
+        updatedAt: Date.now(),
+    });
+    store.readerNote = next;
+    store.lastUpdatedAt = next.updatedAt;
+    return next;
+}
+
+export function clearChatReaderNote(chatMetadata) {
+    return saveChatReaderNote(chatMetadata, { enabled: false, content: '', updatedAt: Date.now() });
+}
+
+export function getEffectiveReaderNote({ chatMetadata = null, settings = {} } = {}) {
+    const chatNote = getChatReaderNote(chatMetadata);
+    if (chatNote.enabled && chatNote.content.trim()) {
+        return { ...chatNote, source: 'chat' };
+    }
+    const globalNote = normalizeReaderNote(settings?.globalReaderNote);
+    if (globalNote.enabled && globalNote.content.trim()) {
+        return { ...globalNote, source: 'global' };
+    }
+    return { enabled: false, scope: chatNote.scope, weight: chatNote.weight, content: '', updatedAt: 0, source: 'none' };
+}
+
+export function formatReaderFeedbackBlock(note, { wrapperHeader = '', editorWrapperHeader = '' } = {}) {
+    const cleanContent = String(note?.content ?? '').trim();
+    if (!note?.enabled || !cleanContent) return '';
+    const isHigh = note.weight === 'high';
+    const scopeLabel = note.scope === 'turn'
+        ? (isHigh ? '本轮编辑硬指令' : '本轮随手留言')
+        : (isHigh ? '近期持续编辑指令' : '近期持续偏好');
+    const header = isHigh
+        ? (String(editorWrapperHeader || '').trim() || DEFAULT_EDITOR_NOTE_WRAPPER)
+        : (String(wrapperHeader || '').trim() || DEFAULT_READER_NOTE_WRAPPER);
+    return [
+        `<reader_feedback_board weight="${isHigh ? 'high' : 'low'}" optional="${isHigh ? 'false' : 'true'}" scope="${note.scope === 'turn' ? 'single_turn' : 'persistent'}">`,
+        header,
+        `[指令类型：${scopeLabel}]`,
+        cleanContent,
+        '</reader_feedback_board>',
+    ].join('\n');
+}
+
+/**
+ * Consumes a `single_turn` reader note after a generation cycle finishes sending,
+ * automatically disabling it while keeping persistent notes untouched.
+ */
+export function consumeTurnReaderNoteIfNeeded({ chatMetadata = null, settings = null, source = 'none' } = {}) {
+    if (source === 'chat' && chatMetadata) {
+        const cur = getChatReaderNote(chatMetadata);
+        if (cur.enabled && cur.scope === 'turn') {
+            saveChatReaderNote(chatMetadata, { enabled: false, content: '' });
+            return { consumed: true, source: 'chat' };
+        }
+    }
+    if (source === 'global' && settings?.globalReaderNote) {
+        const cur = normalizeReaderNote(settings.globalReaderNote);
+        if (cur.enabled && cur.scope === 'turn') {
+            settings.globalReaderNote = { ...cur, enabled: false, content: '', updatedAt: Date.now() };
+            return { consumed: true, source: 'global' };
+        }
+    }
+    return { consumed: false, source: 'none' };
+}
