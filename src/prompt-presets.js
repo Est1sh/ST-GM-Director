@@ -706,18 +706,15 @@ export function ensurePromptPresetState(settings) {
             if (!p || typeof p !== 'object' || typeof p.id !== 'string' || !p.id.trim()) continue;
             // Retire thin builtin lite_universal stub; preserve custom user clones (`builtin: false`)
             if (p.builtin === true && RETIRED_BUILTIN_IDS.has(p.id)) continue;
-            // Seamlessly upgrade older builtin presets (< PRESET_SCHEMA_VERSION).
-            // If explicitly flagged userModified, preserve a safe custom backup copy first.
+            // Builtin IDs always track the shipped baseline; user edits belong in explicit custom copies.
             if (p.builtin === true && builtinMap.has(p.id) && (Number(p.schemaVersion) || 1) < PRESET_SCHEMA_VERSION) {
-                if (p.userModified === true) {
-                    next.push(clonePresetAsCustom(p, {
-                        suffix: '升级前备份',
-                        basedOnBuiltinId: p.id,
-                    }));
-                }
                 next.push(builtinMap.get(p.id));
                 continue;
             }
+            const isGeneratedBackup = p.builtin === false
+                && BUILTIN_IDS.has(p.basedOnBuiltinId)
+                && /(?:旧版备份|升级前备份)/.test(String(p.name || ''));
+            if (isGeneratedBackup) continue;
             next.push(p);
         }
         for (const bp of builtins) {

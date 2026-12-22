@@ -5,7 +5,7 @@
  * other director plugins or private local installations.
  */
 
-export const APP_VERSION = '1.3.2';
+export const APP_VERSION = '1.3.3';
 export const STATE_SCHEMA_VERSION = 2;
 export const SETTINGS_KEY = 'st_gm_director_public';
 export const METADATA_KEY = 'st_gm_director_public';
