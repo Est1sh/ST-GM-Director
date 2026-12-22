@@ -151,12 +151,26 @@ export function validateArchitectBlueprint(innerText, rules = {}) {
     };
 }
 
-export function parseArchitectResponse(rawContent, { reasoningText = '', rules = {} } = {}) {
-    const raw = String(rawContent ?? '').trim();
+export function parseArchitectResponse(rawContent, { reasoningText = '', rules = {}, finishReason = '', maxTokens = null } = {}) {
+    const rawOriginal = String(rawContent ?? '').trim();
+    const raw = rawOriginal.replace(/<think\b[^>]*>[\s\S]*?<\/think\s*>/gi, '').trim();
     if (!raw) {
-        const err = new Error('单章细纲模型返回为空');
+        const fr = String(finishReason || '').trim().toLowerCase();
+        const rLen = String(reasoningText ?? '').trim().length;
+        const maxLabel = Number.isFinite(Number(maxTokens)) && Number(maxTokens) > 0 ? String(Math.floor(Number(maxTokens))) : '当前';
+        let detail = '模型返回为空';
+        if (fr === 'content_filter') {
+            detail = 'finish_reason=content_filter，上游触发内容审核拦截';
+        } else if (fr === 'length' || rLen > 0) {
+            detail = `finish_reason=${fr || 'none'}，思考=${rLen}字，可能 Stage B MaxTok=${maxLabel} 被思考耗尽（建议调大 MaxTok 或单独降低 Stage B 思考强度）`;
+        } else if (rawOriginal.length > 0) {
+            detail = `原始=${rawOriginal.length}字，全部在 <think> 标签内`;
+        } else {
+            detail = `finish_reason=${fr || 'none'}，上游返回 0 字细纲`;
+        }
+        const err = new Error(`单章细纲模型返回为空（${detail}）`);
         err.isValidationError = true;
-        err.issues = ['模型返回为空'];
+        err.issues = [detail];
         throw err;
     }
     const unwrapped = stripOuterCodeFences(raw);

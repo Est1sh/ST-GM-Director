@@ -241,49 +241,56 @@ export async function executeChapterArchitectRun({
 
     onStart?.({ model: effectiveModel, userTurn });
 
-    const bundle = await buildArchitectContextBundle(
-        { ...ctx, chat: liveChat },
-        {
-            settings: cfg,
-            activeSnapshot,
-            redAlertXml,
-            readerFeedbackXml,
-            bookScaleHeader: preset?.wrappers?.bookScaleHeader || '',
-            userTurn,
-            beforeFloorIndex: beforeFloor,
-            loadWorldInfoFn,
-            regexEngine,
-            ejsApi,
-        },
-    );
-    let messages = buildArchitectUserMessages(bundle, { settings: cfg, preset });
-    if (typeof expandMacrosFn === 'function') {
-        messages = messages.map(m => ({ ...m, content: expandMacrosFn(m.content) }));
-    }
-
-    const architectApiCfg = {
-        ...profile,
-        model: effectiveModel,
-        stream: cfg.stream !== false,
-        maxTokens: Math.max(1024, Math.min(32000, Math.floor(Number(cfg.architectMaxTokens) || 4096))),
-        timeoutSec: Math.max(15, Math.min(180, Math.floor(Number(cfg.architectTimeoutSec) || 60))),
-        autoRetryCount: Math.max(0, Math.min(2, Math.floor(Number(cfg.architectRetryCount) || 0))),
-        temperature: Number.isFinite(Number(cfg.architectTemperature)) ? Number(cfg.architectTemperature) : 0.75,
-    };
-
-    const validationRules = {
-        lenient: Boolean(cfg.lenientParsing),
-        blockPanelStats: Boolean(cfg.blockPanelStats),
-        blockOffscreenWords: Boolean(cfg.blockOffscreenWords),
-        blockBareProtag: Boolean(cfg.blockBareProtag),
-        blueprintIdealMinChars: Number(cfg.blueprintIdealMinChars) || 400,
-        blueprintIdealMaxChars: Number(cfg.blueprintIdealMaxChars) || 1500,
-        blueprintHardMaxChars: Number(cfg.blueprintHardMaxChars) || 4000,
-    };
-
     try {
+        const bundle = await buildArchitectContextBundle(
+            { ...ctx, chat: liveChat },
+            {
+                settings: cfg,
+                activeSnapshot,
+                redAlertXml,
+                readerFeedbackXml,
+                bookScaleHeader: preset?.wrappers?.bookScaleHeader || '',
+                userTurn,
+                beforeFloorIndex: beforeFloor,
+                loadWorldInfoFn,
+                regexEngine,
+                ejsApi,
+            },
+        );
+        let messages = buildArchitectUserMessages(bundle, { settings: cfg, preset });
+        if (typeof expandMacrosFn === 'function') {
+            messages = messages.map(m => ({ ...m, content: expandMacrosFn(m.content) }));
+        }
+
+        const archEffort = String(cfg.architectReasoningEffort || 'inherit').trim().toLowerCase();
+        const architectApiCfg = {
+            ...profile,
+            model: effectiveModel,
+            reasoningEffort: ['off', 'low', 'medium', 'high'].includes(archEffort) ? archEffort : (profile.reasoningEffort || 'off'),
+            stream: cfg.stream !== false,
+            maxTokens: Math.max(1024, Math.min(65536, Math.floor(Number(cfg.architectMaxTokens) || 8192))),
+            timeoutSec: Math.max(15, Math.min(180, Math.floor(Number(cfg.architectTimeoutSec) || 90))),
+            autoRetryCount: Math.max(0, Math.min(2, Math.floor(Number(cfg.architectRetryCount) || 0))),
+            temperature: Number.isFinite(Number(cfg.architectTemperature)) ? Number(cfg.architectTemperature) : 0.75,
+        };
+
+        const validationRules = {
+            lenient: Boolean(cfg.lenientParsing),
+            blockPanelStats: Boolean(cfg.blockPanelStats),
+            blockOffscreenWords: Boolean(cfg.blockOffscreenWords),
+            blockBareProtag: Boolean(cfg.blockBareProtag),
+            blueprintIdealMinChars: Number(cfg.blueprintIdealMinChars) || 400,
+            blueprintIdealMaxChars: Number(cfg.blueprintIdealMaxChars) || 1500,
+            blueprintHardMaxChars: Number(cfg.blueprintHardMaxChars) || 4000,
+        };
+
         const res = await callApiFn(architectApiCfg, messages, {
-            validateAndParse: (content, reasoning) => parseArchitectResponse(content, { reasoningText: reasoning, rules: validationRules }),
+            validateAndParse: (content, reasoning, meta) => parseArchitectResponse(content, {
+                reasoningText: reasoning,
+                rules: validationRules,
+                finishReason: meta?.finishReason || '',
+                maxTokens: meta?.maxTokens ?? architectApiCfg.maxTokens,
+            }),
             onBuildRetryMessages: (baseMsgs, err, attempt) => appendArchitectRetryFeedback(baseMsgs, err?.issues || [err?.message], attempt),
             signal,
             getRequestHeaders: ctx?.getRequestHeaders,
@@ -325,7 +332,7 @@ export async function executeChapterArchitectRun({
             return { status: 'aborted', reason: 'aborted', blueprint: null };
         }
         const reason = err?.isRefusal ? 'refusal' : err?.isValidationError ? 'validation_failed' : 'api_error';
-        onSkipped?.(`单章细纲未通过校验或请求失败，已自动跳过并直出正文（${msg.slice(0, 60)}）`, reason);
+        onSkipped?.(`单章细纲未通过校验或请求失败，已自动跳过并直出正文（${msg.slice(0, 140)}）`, reason);
         return { status: 'skipped', reason, error: msg, blueprint: null };
     }
 }

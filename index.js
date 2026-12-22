@@ -163,6 +163,7 @@ const DEFAULT_SETTINGS = Object.freeze({
 
     // Stage B pre-send architect
     chapterArchitectEnabled: false,
+    architectReasoningEffort: 'inherit', // inherit | off | low | medium | high
     architectMaxTokens: 8192,
     architectTimeoutSec: 90,
     architectRetryCount: 0,
@@ -1141,8 +1142,11 @@ function renderOverviewAndOrb() {
 
     const errLine = modalRootEl.querySelector('#st-gmdp-error-line');
     if (errLine) {
-        errLine.textContent = runtimeState.lastError ? `最近异常：${runtimeState.lastError}` : '';
-        errLine.style.display = runtimeState.lastError ? 'block' : 'none';
+        const errs = [];
+        if (runtimeState.lastError) errs.push(`Stage A：${runtimeState.lastError}`);
+        if (architectRuntime.lastError) errs.push(`Stage B：${architectRuntime.lastError}`);
+        errLine.textContent = errs.length > 0 ? `最近异常：${errs.join(' ｜ ')}` : '';
+        errLine.style.display = errs.length > 0 ? 'block' : 'none';
     }
 
     const rules = getValidationRules(cfg);
@@ -2287,11 +2291,28 @@ function mountFloatingModal() {
                                     </div>
                                 </div>
                                 <div class="st-gmdp-field">
+                                    <label>细纲思考强度（reasoning_effort）</label>
+                                    <select id="st-gmdp-arch-effort">
+                                        <option value="inherit" ${(cfg.architectReasoningEffort || 'inherit') === 'inherit' ? 'selected' : ''}>继承主配置</option>
+                                        <option value="off" ${cfg.architectReasoningEffort === 'off' ? 'selected' : ''}>off（关闭/最快）</option>
+                                        <option value="low" ${cfg.architectReasoningEffort === 'low' ? 'selected' : ''}>low</option>
+                                        <option value="medium" ${cfg.architectReasoningEffort === 'medium' ? 'selected' : ''}>medium</option>
+                                        <option value="high" ${cfg.architectReasoningEffort === 'high' ? 'selected' : ''}>high</option>
+                                    </select>
+                                </div>
+                                <div class="st-gmdp-field">
                                     <label>重试/超时(s)/MaxTok</label>
                                     <div class="st-gmdp-triple-grid">
                                         <input type="number" id="st-gmdp-arch-retry" min="0" max="2" value="${cfg.architectRetryCount}" />
                                         <input type="number" id="st-gmdp-arch-timeout" min="15" max="180" value="${cfg.architectTimeoutSec}" />
                                         <input type="number" id="st-gmdp-arch-maxtok" min="1024" max="65536" step="512" value="${cfg.architectMaxTokens}" />
+                                    </div>
+                                    <div class="st-gmdp-hint" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;">
+                                        <span>Stage B 额度：</span>
+                                        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-arch-maxtok-preset="8192">8K</button>
+                                        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-arch-maxtok-preset="16384">16K</button>
+                                        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-arch-maxtok-preset="32000">32K</button>
+                                        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-arch-maxtok-preset="60000">60K</button>
                                     </div>
                                 </div>
                                 <div class="st-gmdp-field">
@@ -2515,9 +2536,20 @@ function mountFloatingModal() {
     bindVal('#st-gmdp-turns', 'historyTurns', v => Math.max(1, Math.min(50, Math.floor(Number(v) || 10))));
     bindVal('#st-gmdp-arch-prof-select', 'architectProfileId', String);
     bindVal('#st-gmdp-arch-model', 'architectModel', v => String(v || '').trim());
+    bindVal('#st-gmdp-arch-effort', 'architectReasoningEffort', v => (['off', 'low', 'medium', 'high'].includes(v) ? v : 'inherit'));
     bindVal('#st-gmdp-arch-retry', 'architectRetryCount', v => Math.max(0, Math.min(2, Math.floor(Number(v) || 0))));
-    bindVal('#st-gmdp-arch-timeout', 'architectTimeoutSec', v => Math.max(15, Math.min(180, Math.floor(Number(v) || 60))));
+    bindVal('#st-gmdp-arch-timeout', 'architectTimeoutSec', v => Math.max(15, Math.min(180, Math.floor(Number(v) || 90))));
     bindVal('#st-gmdp-arch-maxtok', 'architectMaxTokens', v => Math.max(1024, Math.min(65536, Math.floor(parseFinite(v, 8192, 1024, 65536)))));
+    bd.querySelectorAll('[data-arch-maxtok-preset]').forEach(btn => btn.addEventListener('click', () => {
+        const val = Number(btn.dataset.archMaxtokPreset);
+        if (!Number.isFinite(val)) return;
+        const s = getSettings();
+        s.architectMaxTokens = val;
+        const el = bd.querySelector('#st-gmdp-arch-maxtok');
+        if (el) el.value = String(val);
+        saveSettings();
+        showTopToast('ready', `Stage B MaxTok 已设为 ${val}`, '已即时保存', { autoHideMs: 2200 });
+    }));
     bindVal('#st-gmdp-combat-start', 'combatStartRegex', v => String(v || '').trim());
     bindVal('#st-gmdp-combat-end', 'combatEndRegex', v => String(v || '').trim());
     bindVal('#st-gmdp-ooc-var', 'oocVariableName', v => String(v || '').trim());

@@ -562,6 +562,11 @@ async function main() {
         btn60k.click();
         assert.equal(extensionSettings.st_gm_director_public.maxTokens, 60000, '60K quick preset did not update maxTokens');
         assert.equal(doc.getElementById('st-gmdp-maxtok').value, '60000', '60K quick preset did not sync input');
+        const archBtn32k = doc.querySelector('[data-arch-maxtok-preset="32000"]');
+        assert.ok(archBtn32k, 'Stage B 32K quick preset button missing');
+        archBtn32k.click();
+        assert.equal(extensionSettings.st_gm_director_public.architectMaxTokens, 32000, 'Stage B 32K preset did not update architectMaxTokens');
+        assert.equal(doc.getElementById('st-gmdp-arch-maxtok').value, '32000', 'Stage B 32K preset did not sync input');
 
         // 5. Cross-chat debounce cancellation
         doc.querySelector('.st-gmdp-nav-btn[data-tab="notes"]').click();

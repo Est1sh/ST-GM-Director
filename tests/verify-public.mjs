@@ -66,6 +66,7 @@ import {
     hasActiveCombat,
     evaluateArchitectBypass,
     shouldTriggerArchitectInSettingsReady,
+    executeChapterArchitectRun,
 } from '../src/architect-runner.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -81,7 +82,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.0.4');
+    assert.equal(manifest.version, '1.0.5');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -354,6 +355,10 @@ test('stage B parser & bypass guards', () => {
     assert.equal(inspectBlueprintHealth(res).overallOk, true);
 
     assert.throws(() => parseArchitectResponse('抱歉，我无法协助生成该内容。'));
+    assert.throws(
+        () => parseArchitectResponse('', { finishReason: 'length', reasoningText: '思'.repeat(40), maxTokens: 4096 }),
+        err => err.message.includes('finish_reason=length') && err.message.includes('思考=40字') && err.message.includes('4096'),
+    );
     assert.equal(parseArchitectResponse('无标签自定义细纲', { rules: { lenient: true } }).blueprintText, '无标签自定义细纲');
 
     const chat = [
@@ -504,6 +509,52 @@ await fetchDirectorModels({
     () => { throw new Error('expected non-JSON error'); },
     err => { assert.ok(err.message.includes('非 JSON'), 'non-JSON 200 must throw clear error'); passed++; console.log('PASS api: non-JSON 200 guard'); },
 );
+
+// 9b. Stage B runner: catches context-build throw via onSkipped, honors 65536 maxTokens & architectReasoningEffort
+let capturedArchCfg = null;
+let skippedNotice = '';
+const archOk = await executeChapterArchitectRun({
+    ctx: { chatId: 'c1', chatMetadata: {}, characters: [], characterId: null },
+    cfg: {
+        enabled: true,
+        chapterArchitectEnabled: true,
+        apiProfiles: [{ id: 'd', name: 'D', apiUrl: 'https://api.example.com/v1', apiKey: 'k', model: 'm', reasoningEffort: 'high' }],
+        activeProfileId: 'd',
+        architectReasoningEffort: 'low',
+        architectMaxTokens: 60000,
+    },
+    chat: [{ is_user: true, mes: '我推门看一眼走廊动静' }],
+    callApiFn: async (apiCfg) => {
+        capturedArchCfg = apiCfg;
+        throw new Error('simulated_stop');
+    },
+    onSkipped: msg => { skippedNotice = msg; },
+});
+assert.equal(capturedArchCfg?.maxTokens, 60000, 'Stage B must allow architectMaxTokens up to 65536');
+assert.equal(capturedArchCfg?.reasoningEffort, 'low', 'Stage B must honor architectReasoningEffort override');
+assert.equal(archOk.status, 'skipped');
+assert.ok(skippedNotice.includes('simulated_stop'));
+passed++;
+console.log('PASS stage B runner: 65536 maxTokens, effort override & explicit skip notice');
+
+let ctxThrowNotice = '';
+const archCtxFail = await executeChapterArchitectRun({
+    ctx: { chatId: 'c1', chatMetadata: {}, characters: [{ name: 'T', data: { extensions: { world: 'W' } } }], characterId: 0 },
+    cfg: {
+        enabled: true,
+        chapterArchitectEnabled: true,
+        includeCharacterWorldbook: true,
+        apiProfiles: [{ id: 'd', name: 'D', apiUrl: 'https://api.example.com/v1', apiKey: 'k', model: 'm' }],
+        activeProfileId: 'd',
+    },
+    chat: [{ is_user: true, mes: '测试上下文异常兜底' }],
+    expandMacrosFn: () => { throw new Error('macro_boom'); },
+    onSkipped: msg => { ctxThrowNotice = msg; },
+});
+assert.equal(archCtxFail.status, 'skipped');
+assert.ok(ctxThrowNotice.includes('macro_boom'), 'context/message build throw must route through onSkipped');
+passed++;
+console.log('PASS stage B runner: context-bundle errors never escape silently');
 
 // 10. Real index.js DOM-stub integration smoke test
 execFileSync(process.execPath, [path.join(ROOT, 'tests', 'dom-smoke.mjs')], { stdio: 'inherit' });
