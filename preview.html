@@ -188,7 +188,7 @@
         <button type="button" class="st-gmdp-nav-btn" data-tab="presets">§ 提示词预设 <span class="st-gmdp-nav-tag">可改</span></button>
         <button type="button" class="st-gmdp-nav-btn" data-tab="settings">⚙ 接口与高级</button>
         <button type="button" class="st-gmdp-nav-btn" data-tab="spoiler">⛨ 后台剧透</button>
-        <div class="st-gmdp-rail-foot">v1.4.2 · MIT<br>Est1sh/ST-GM-Director<br>零改酒馆核心 · 自动更新</div>
+        <div class="st-gmdp-rail-foot">v1.4.3 · Est1sh<br>ST-GM-Director<br>零改酒馆核心 · 自动更新</div>
       </nav>
 
       <main class="st-gmdp-stage">
@@ -1027,7 +1027,7 @@ const pvCopyDiag = () => {
   const p = activePreset();
   const report = JSON.stringify({
     format: 'st-gm-director-diagnostics',
-    version: '1.4.2-preview',
+    version: '1.4.3-preview',
     privacyNote: '不含任何 API Key、自定义请求头密钥、正文、导演笔记、细纲或读者留言原文。',
     preset: { id: p.id, stageAChars: assemble(p, 'stageA').length, stageBChars: assemble(p, 'stageB').length },
     readerNote: { effectiveWeight: state.weight, effectiveScope: state.scope, effectiveEnabled: document.getElementById('pv-note-enable').getAttribute('aria-checked') === 'true' },

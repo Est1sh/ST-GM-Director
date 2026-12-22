@@ -57,6 +57,18 @@ test('runner applies the configured prompt regex to the current user turn', asyn
     assert.ok(opts.calls[1].findLast(message => message.role === 'user').content.endsWith('current'));
 });
 
+test('runner forwards the configured blueprint retry count', async () => {
+    const opts = fixture();
+    opts.cfg.architectRetryCount = 2;
+    let apiConfig;
+    opts.callApiFn = async config => {
+        apiConfig = config;
+        return { parsed: { blueprintText: 'ready' } };
+    };
+    assert.equal((await run(opts)).status, 'saved');
+    assert.equal(apiConfig.autoRetryCount, 2);
+});
+
 test('edited user turn never saves a late result', async () => {
     const opts = fixture();
     const send = opts.callApiFn;

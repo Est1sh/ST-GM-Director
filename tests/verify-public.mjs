@@ -106,7 +106,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.4.2');
+    assert.equal(manifest.version, '1.4.3');
     assert.equal(APP_VERSION, manifest.version);
     assert.equal(fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim(), manifest.version);
     assert.equal(manifest.auto_update, true);
@@ -288,6 +288,8 @@ test('index.js regression gates: turn-note survival, debounce, AbortController, 
     assert.ok(idx.includes('redactSecretString'), 'Missing secret redaction helper');
     assert.ok(idx.includes("actionLabel: '查看日志与排错'"), 'Failure toast must link to runtime logs');
     assert.ok(idx.includes('发给大纲（Stage A）') && idx.includes('发给细纲（Stage B）'), 'Reader note routing must distinguish outline and chapter blueprint');
+    assert.ok(idx.includes("id=\"st-gmdp-update-check-btn\"") && idx.includes('void maybeCheckForUpdate(true)'), 'Public edition must support manual and forced open-time update checks');
+    assert.match(idx, /architectRetryCount: 1/);
     assert.ok(idx.includes('function toggleButton(') && idx.includes('aria-checked'), 'Main controls must use accessible state buttons');
     assert.ok(fs.readFileSync(path.join(ROOT, 'style.css'), 'utf8').includes('.st-gmdp-toggle[aria-checked="true"]'), 'active controls must use the main accent state');
     assert.equal(idx.includes('接口与规则'), false, 'Stale tab name 接口与规则 leaked in index.js');

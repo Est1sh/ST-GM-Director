@@ -486,7 +486,12 @@ async function main() {
         globalThis.window = mockWin;
         globalThis.requestAnimationFrame = fn => fn();
         globalThis.URL = globalThis.URL || URL;
+        let remoteUpdateChecks = 0;
         globalThis.fetch = async (url, init) => {
+            if (String(url).includes('raw.githubusercontent.com/Est1sh/ST-GM-Director/main/manifest.json')) {
+                remoteUpdateChecks++;
+                return { ok: true, status: 200, async json() { return { version: '1.4.3' }; } };
+            }
             if (String(url).includes('/status')) {
                 return {
                     ok: true,
@@ -527,8 +532,13 @@ async function main() {
 
         // 1. Open modal via API & click EVERY nav tab
         globalThis.STGMDirectorPublicAPI.openModal('overview');
+        await new Promise(resolve => setTimeout(resolve, 0));
         const bd = doc.getElementById('st-gmdp-modal-backdrop');
         assert.equal(bd.classList.contains('is-hidden'), false, 'modal failed to open');
+        assert.equal(remoteUpdateChecks, 1, 'opening the modal must force a fresh version check');
+        doc.getElementById('st-gmdp-update-check-btn').click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.equal(remoteUpdateChecks, 2, 'manual version check must bypass the cached result');
         for (const tab of ['overview', 'guide', 'notes', 'presets', 'settings', 'spoiler']) {
             const btn = bd.querySelector(`.st-gmdp-nav-btn[data-tab="${tab}"]`);
             assert.ok(btn, `nav button missing for ${tab}`);

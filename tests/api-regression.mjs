@@ -77,3 +77,32 @@ test('retry still accepts valid non-stream JSON from a streaming request', async
     assert.equal(result.rawContent, 'OK');
     assert.equal(result.attempts, 2);
 });
+
+test('validation failures retry with protocol-specific correction feedback', async () => {
+    let calls = 0;
+    let retryMessages = null;
+    const result = await callDirectorWithRetry({ ...config, autoRetryCount: 1 }, messages, {
+        baseDelayMs: 1,
+        sleepFn: async () => {},
+        fetchImpl: async () => {
+            calls++;
+            return new Response(JSON.stringify({ choices: [{ message: { content: 'candidate' } }] }));
+        },
+        validateAndParse: content => {
+            if (calls === 1) {
+                const error = new Error('required JSON field missing');
+                error.isValidationError = true;
+                error.issues = ['missing field: score'];
+                throw error;
+            }
+            return `accepted:${content}`;
+        },
+        onBuildRetryMessages: (_base, error, attempt) => {
+            retryMessages = { issue: error.issues[0], attempt };
+            return [{ role: 'system', content: 'Return the required JSON fields.' }];
+        },
+    });
+    assert.equal(result.parsed, 'accepted:candidate');
+    assert.equal(result.attempts, 2);
+    assert.deepEqual(retryMessages, { issue: 'missing field: score', attempt: 1 });
+});

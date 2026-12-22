@@ -191,7 +191,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     architectReasoningEffort: 'inherit', // inherit | off | low | medium | high
     architectMaxTokens: 32000,
     architectTimeoutSec: 90,
-    architectRetryCount: 0,
+    architectRetryCount: 1,
     architectTemperature: 0.75,
     architectRegenMode: 'adaptive', // adaptive | always | reuse
     architectReuseOnRegenerate: false, // legacy compatibility field
@@ -2117,6 +2117,13 @@ const updateState = {
 
 function renderUpdateBanner() {
     if (!modalRootEl) return;
+    const checkBtn = modalRootEl.querySelector('#st-gmdp-update-check-btn');
+    if (checkBtn) {
+        checkBtn.disabled = updateState.checking;
+        checkBtn.innerHTML = updateState.checking
+            ? '<i class="fa-solid fa-spinner fa-spin"></i> 检查中'
+            : '<i class="fa-solid fa-rotate"></i> 检查更新';
+    }
     const banner = modalRootEl.querySelector('#st-gmdp-update-banner');
     const pill = modalRootEl.querySelector('#st-gmdp-update-pill');
     const show = Boolean(updateState.hasUpdate || updateState.updated);
@@ -2155,9 +2162,11 @@ function renderUpdateBanner() {
 }
 
 async function maybeCheckForUpdate(force = false) {
-    if (!edition.updates) return;
-    if (updateState.checking || updateState.updated) return;
+    if (!edition.updates) return { ok: false, error: 'updates_disabled' };
+    if (updateState.checking) return { ok: false, error: 'check_in_progress' };
+    if (updateState.updated) return { ok: true, updated: true, hasUpdate: false, remoteVersion: updateState.remoteVersion };
     updateState.checking = true;
+    renderUpdateBanner();
     try {
         const res = await checkRemoteUpdate({ currentVersion: APP_VERSION, force });
         updateState.checked = true;
@@ -2165,10 +2174,29 @@ async function maybeCheckForUpdate(force = false) {
             updateState.remoteVersion = res.remoteVersion;
             updateState.hasUpdate = Boolean(res.hasUpdate);
             updateState.error = '';
-            renderUpdateBanner();
+        } else {
+            updateState.error = res?.error || '检查失败';
         }
+        return res;
+    } catch (err) {
+        updateState.error = String(err?.message || err);
+        return { ok: false, error: updateState.error };
     } finally {
         updateState.checking = false;
+        renderUpdateBanner();
+    }
+}
+
+async function handleManualUpdateCheck() {
+    const res = await maybeCheckForUpdate(true);
+    if (res?.updated) {
+        showTopToast('ready', `更新 v${res.remoteVersion} 已拉取`, '刷新页面后生效', { autoHideMs: 4500 });
+    } else if (res?.ok && res.hasUpdate) {
+        showTopToast('ready', `发现新版本 v${res.remoteVersion}`, `当前 v${APP_VERSION} · 打开总览即可更新`, { autoHideMs: 6000 });
+    } else if (res?.ok) {
+        showTopToast('ready', '已是最新版本', `当前版本 v${APP_VERSION}`, { autoHideMs: 3500 });
+    } else {
+        showTopToast('error', '检查更新失败', String(res?.error || '网络暂不可用').slice(0, 90), { autoHideMs: 5000 });
     }
 }
 
@@ -2210,7 +2238,7 @@ function openModal(tab = 'overview') {
     modalRootEl.classList.remove('is-hidden');
     setActiveTab(tab);
     renderUpdateBanner();
-    void maybeCheckForUpdate(false);
+    void maybeCheckForUpdate(true);
 }
 
 function closeModal() {
@@ -2409,7 +2437,8 @@ function mountFloatingModal() {
                     ${edition.navigation || ''}
                     <button type="button" class="st-gmdp-nav-btn" data-tab="spoiler"><i class="fa-solid fa-lock st-gmdp-nav-icon"></i> 后台剧透</button>
                     <div class="st-gmdp-rail-foot">
-                        v${APP_VERSION} · MIT
+                        <span class="st-gmdp-rail-version">v${APP_VERSION} · Est1sh</span>
+                        ${edition.updates ? '<button type="button" class="st-gmdp-btn st-gmdp-btn-sm st-gmdp-update-check-btn" id="st-gmdp-update-check-btn" title="检查公开版是否有新版本"><i class="fa-solid fa-rotate"></i> 检查更新</button>' : ''}
                     </div>
                 </nav>
 
@@ -2724,7 +2753,7 @@ function mountFloatingModal() {
                                         <tr><td><strong>请求通道：后端代理 / 浏览器直连</strong></td><td>后端代理由酒馆服务器代发，通常更少遇到浏览器跨域问题；浏览器直连由页面直接访问服务商，适用于必须带自定义请求头等情况。代理模式的“拉取模型”不转发自定义请求头。</td><td>默认后端代理；按接口要求切换</td></tr>
                                         <tr><td><strong>reasoning_effort</strong></td><td>控制支持“深度思考”的模型想多久。很多普通中转站/模型不支持这个参数，乱开会直接报错。</td><td>默认 <code>off</code>（最稳）</td></tr>
                                         <tr><td><strong>温度 / 最大输出 / 超时</strong></td><td>温度影响输出随机度；最大输出限制单次回包长度；超时是请求最多等待时间。日志出现 <code>finish_reason=length</code> 时优先检查最大输出。</td><td>先用默认值；截断时再调大输出上限</td></tr>
-                                        <tr><td><strong>自动重试次数</strong></td><td>暂时性失败或解析校验失败时，最多重新请求的次数。重试仍失败可在日志看每次原因；重试会消耗额外 API 额度。</td><td>默认值即可；费用敏感可设为 0</td></tr>
+                                        <tr><td><strong>Stage A / Stage B 重试次数</strong></td><td>表示失败后额外请求次数，不含首次请求。两阶段都能重试解析校验、网络/超时和 429/5xx；Stage A 默认 <code>2</code>（最多 <code>5</code>），细纲默认 <code>1</code>（最多 <code>2</code>）。错误日志会记录每次原因；每次重试都会额外请求并消耗额度。</td><td>建议保持默认；费用敏感可设为 <code>0</code></td></tr>
                                         <tr><td><strong>额外请求头 / 额外请求体 JSON</strong></td><td>给特殊服务商追加自定义 Header 或请求参数，必须是 JSON 对象。用来填写服务商文档明确要求的字段；重复设置核心参数可能覆盖默认行为。</td><td>普通接口留空；先确认字段名</td></tr>
                                         <tr><td><strong>IN_CHAT 深度 / 注入角色</strong></td><td>把导演笔记插在聊天记录倒数第几条前面（<code>1</code> = 最新消息之前，最省缓存也不干扰尾部）。<code>user</code> 角色仅用于拒收 system 消息的特殊反代。</td><td>默认 <code>in_chat / 1 / system</code></td></tr>
                                         <tr><td><strong>预设占位符 / 尾锁正则</strong></td><td>只有把注入位置改成 <code>preset_slot</code> 时才用到：把导演内容塞进预设里的指定占位符。默认插在最后一条用户消息之后；没有用户消息时，尾锁正则可识别末尾的系统预填充句。</td><td>新手跳过，留默认</td></tr>
@@ -2909,8 +2938,9 @@ function mountFloatingModal() {
                                     </select>
                                 </div>
                                 <div class="st-gmdp-field">
-                                    <label>自动重试次数（0~5）</label>
+                                    <label>Stage A 重试次数（解析/API失败，0~5）</label>
                                     <input type="number" id="st-gmdp-retry" min="0" max="5" value="${cfg.autoRetryCount}" />
+                                    <div class="st-gmdp-hint">填写失败后额外请求次数；解析校验、网络/超时与 429/5xx 会重试，认证或不支持参数等错误会直接提示。</div>
                                 </div>
                                 <div class="st-gmdp-field">
                                     <label>温度（temperature）/ 最大输出（max_tokens）/ 超时(秒)</label>
@@ -2952,7 +2982,7 @@ function mountFloatingModal() {
                                 <span class="st-gmdp-card-title">Stage B · 发包前单章细纲</span>
                                 <span class="st-gmdp-pill">默认沿用上方主 API 连接</span>
                             </div>
-                            <div class="st-gmdp-hint">默认直接继承上方 API 地址、密钥、模型与思考强度（输出上限默认 32000，如需微调可在下方高级设置里改）；报错或超时会自动跳过，绝不卡框。</div>
+                            <div class="st-gmdp-hint">默认直接继承上方 API 地址、密钥、模型与思考强度（输出上限默认 32000，如需微调可在下方高级设置里改）；细纲解析校验、网络/超时与 429/5xx 按下方重试次数重试，仍失败会自动跳过并直出正文。</div>
                             <div class="st-gmdp-field" style="margin-top:4px;">
                                 <label>重新生成 / Swipe 时要不要重抽细纲</label>
                                 <div class="st-gmdp-segmented is-wide" role="group" aria-label="重新生成细纲策略">
@@ -3036,7 +3066,7 @@ function mountFloatingModal() {
                                         </select>
                                     </div>
                                     <div class="st-gmdp-field">
-                                        <label>重试/超时(s)/MaxTok</label>
+                                        <label>细纲重试次数（0~2）/ 超时(s) / MaxTok</label>
                                         <div class="st-gmdp-triple-grid">
                                             <input type="number" id="st-gmdp-arch-retry" min="0" max="2" value="${cfg.architectRetryCount}" />
                                             <input type="number" id="st-gmdp-arch-timeout" min="15" max="180" value="${cfg.architectTimeoutSec}" />
@@ -3318,6 +3348,10 @@ function mountFloatingModal() {
     bindVal('#st-gmdp-ov-pos', 'injectPosition', String, () => { syncQuickWords(); applyExtensionPrompt(null); });
     bd.querySelector('#st-gmdp-update-pill')?.addEventListener('click', () => setActiveTab('overview'));
     bd.querySelector('#st-gmdp-update-btn')?.addEventListener('click', () => { void handleOneClickUpdate(); });
+    bd.querySelector('#st-gmdp-update-check-btn')?.addEventListener('click', e => {
+        e.stopPropagation();
+        void handleManualUpdateCheck();
+    });
     bd.querySelectorAll('[data-narrative-mode]').forEach(btn => {
         btn.addEventListener('click', () => {
             const s = getSettings();
