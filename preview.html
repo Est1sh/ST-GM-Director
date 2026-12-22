@@ -188,7 +188,7 @@
         <button type="button" class="st-gmdp-nav-btn" data-tab="presets">§ 提示词预设 <span class="st-gmdp-nav-tag">可改</span></button>
         <button type="button" class="st-gmdp-nav-btn" data-tab="settings">⚙ 接口与高级</button>
         <button type="button" class="st-gmdp-nav-btn" data-tab="spoiler">⛨ 后台剧透</button>
-        <div class="st-gmdp-rail-foot">v1.1.1 · MIT<br>Est1sh/ST-GM-Director<br>零改酒馆核心 · 自动更新</div>
+        <div class="st-gmdp-rail-foot">v1.2.0 · MIT<br>Est1sh/ST-GM-Director<br>零改酒馆核心 · 自动更新</div>
       </nav>
 
       <main class="st-gmdp-stage">
@@ -253,8 +253,8 @@
               <div class="st-gmdp-field"><label>读取历史楼层数（1~50）</label><input type="number" value="10" min="1" max="50" /></div>
               <div class="st-gmdp-field st-gmdp-span-2"><label>当前生效提示词预设</label><select id="pv-ov-preset"><option value="full_serialized">商业连载均衡版（默认 · 起伏驱动 + 动态看点定焦）</option><option value="slice_of_life_sweet">轻小说日常慢热版（关系羁绊 / 化学反应 / 渐进危机）</option><option value="dark_realism">暗黑写实高压版（权谋 / 悬疑 / 生存博弈）</option></select></div>
               <div class="st-gmdp-field"><label>注入位置</label><select><option>聊天内 IN_CHAT</option><option>主提示末尾</option><option>最前置</option><option>预设占位符</option></select></div>
-              <div class="st-gmdp-field st-gmdp-span-3"><label>叙事主导权（按口味随时切）</label><select id="pv-ov-narrative-mode"><option value="immersive" selected>沉浸扮演（默认推荐）：绝不预设你的选择，你的 Input 视为角色念头/意图</option><option value="autopilot">半托管连载（代理模式）：允许总编提前排好本卷阶段大纲，细纲优先按总纲推进</option></select></div>
-              <div class="st-gmdp-field st-gmdp-span-3"><label>上轮长评（&lt;director_audit&gt;）注入策略（含主模型与 Stage B，0 剧透后台底牌）</label><select id="pv-ov-audit-mode"><option value="auto" selected>自动红警（默认推荐）：仅 ≤5 分/高风险/连低时发送第 1~3 条诊断</option><option value="always">每轮始终发送：完整第 1~5 条评价（低分发红警，高分发中性摘要）</option><option value="never">从不发送：省 Token，仅注入 &lt;gm_director&gt;</option></select></div>
+              <div class="st-gmdp-field st-gmdp-span-3"><label>叙事主导权（双边一键切换）</label><div class="st-gmdp-mode-grid" id="pv-ov-narrative-mode"><button type="button" class="st-gmdp-mode-card is-active" data-pv-narr="immersive"><div class="st-gmdp-mode-card-head"><span>沉浸扮演</span><span class="st-gmdp-mode-badge">默认推荐</span></div><span class="st-gmdp-mode-desc">绝不预设你的选择，你的 Input 视为角色念头/意图，世界随你改写。</span></button><button type="button" class="st-gmdp-mode-card" data-pv-narr="autopilot"><div class="st-gmdp-mode-card-head"><span>半托管连载</span><span class="st-gmdp-mode-badge">代理模式</span></div><span class="st-gmdp-mode-desc">提前排好「全书大主线 → 本卷多幕冲突弧 → 近景 2~4 章排期」，仍随你改道修订。</span></button></div></div>
+              <div class="st-gmdp-field st-gmdp-span-3"><label>上轮长评（&lt;director_audit&gt;）注入策略（含主模型与 Stage B，0 剧透后台底牌）</label><div class="st-gmdp-segmented is-wide" id="pv-ov-audit-mode"><button type="button" class="st-gmdp-seg-btn is-active" data-pv-audit="auto">自动红警（推荐）</button><button type="button" class="st-gmdp-seg-btn" data-pv-audit="always">每轮始终发送</button><button type="button" class="st-gmdp-seg-btn" data-pv-audit="never">从不发送</button></div></div>
             </div>
           </div>
           <div class="st-gmdp-two-col">
@@ -1020,7 +1020,7 @@ const pvCopyDiag = () => {
   const p = activePreset();
   const report = JSON.stringify({
     format: 'st-gm-director-diagnostics',
-    version: '1.1.1-preview',
+    version: '1.2.0-preview',
     privacyNote: '不含任何 API Key、自定义请求头密钥、正文、导演笔记、细纲或读者留言原文。',
     preset: { id: p.id, stageAChars: assemble(p, 'stageA').length, stageBChars: assemble(p, 'stageB').length },
     readerNote: { effectiveWeight: state.weight, effectiveScope: state.scope, effectiveEnabled: document.getElementById('pv-note-enable').checked },
@@ -1048,6 +1048,12 @@ document.getElementById('pv-preset-new').addEventListener('click', () => {
   state.presets.push(c); state.activePresetId = c.id; renderPresets();
 });
 document.getElementById('pv-preset-export').addEventListener('click', () => downloadJson('gm-director-preset-' + activePreset().id + '.json', activePreset()));
+document.querySelectorAll('[data-pv-narr]').forEach(btn => btn.addEventListener('click', () => {
+  document.querySelectorAll('[data-pv-narr]').forEach(b => b.classList.toggle('is-active', b === btn));
+}));
+document.querySelectorAll('[data-pv-audit]').forEach(btn => btn.addEventListener('click', () => {
+  document.querySelectorAll('[data-pv-audit]').forEach(b => b.classList.toggle('is-active', b === btn));
+}));
 document.getElementById('pv-preset-import').addEventListener('click', () => document.getElementById('pv-preset-file').click());
 document.getElementById('pv-preset-file').addEventListener('change', async e => {
   const f = e.target.files?.[0]; if (!f) return;

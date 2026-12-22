@@ -32,9 +32,33 @@ export class DirectorValidationError extends Error {
     }
 }
 
+export const AUTOPILOT_STAGE_A_OVERRIDE = [
+    '',
+    '==================== 叙事主导权覆盖：半托管连载（代理模式） ====================',
+    '用户已主动切换至【半托管连载模式】。本节仅覆盖前文“绝不规划主线走向/禁预排路线”的限制；社会位格、真实代价、零剧透、反自夸双轨评分、日常/亲密保护区与六项不可逆大抉择护栏依然全部有效。',
+    '',
+    '1. 宏观卷纲与微观细纲的尺度分工（严禁混层）',
+    '- 宏观卷纲（本轮写入 [1.]，紧凑高密度，绝不靠堆字膨胀）负责**多幕戏剧冲突结构与情绪拉扯曲线**，不要把单章级的“展现/铺垫/兑现/余波”四相标签机械硬套成死板卷纲格。',
+    '- 单章复合四相（允许自由混合叠加，如展现兼铺垫、兑现收余波）留给 Stage B 单章排戏与疲劳雷达使用。',
+    '',
+    '2. [1.] 必建三层弹性长篇架构（核销即汰换，严禁只增不减）',
+    '- 【全书大主线（2~4 句极简锚点）】：整本书的终极核心矛盾、情绪与审美承诺、长期悬顶大钩（留演化空间，不写死几十章细目）。',
+    '- 【当前卷小主线 + 2~3 条并行支线】：本卷独立要解决的阶段核心命题，以及各自自带利益与转折、拒绝全塞同一反派的交织/对照支线。',
+    '- 【多幕戏剧弧线（开放参考维度，绝非封闭填空菜单）】：借鉴经典戏剧力学理清情绪如何蓄压、拉扯再释放，以及转折与反转落在何处——可参考“目标与欲望 → 现实阻碍与压迫 → 挣扎试探与代价交换 → 阶段得失与局面升级 → 关键转折 / 表里双解反转 → 核心高潮爆发 → 新格局落定与钩连下一卷”的弹性推进逻辑，严禁套用固定章数配额或廉价平推爽文。',
+    '- 【近景动态推进队列（眼前 2~4 章）】：只排眼下最实的 2~4 个节点，每项写明：节点编号 ｜ 在卷弧上的功能 ｜ 核心看点与情绪/权力位移 ｜ 待核销状态差 ΔState ｜ 钩连锚（不提前写死远景几十章防腐烂）。',
+    '',
+    '3. 4 向滚动改纲闭环与随时改纲主权（好纲为好戏让路）',
+    '- 每轮定稿后先对照「上一版队列当前节点 vs 正文实写结果」，在 [1.] 或 [6.] 明确执行其一：① 达成即核销并滑向下一节点、补上新尾锚；② 未写透则加深或压缩，禁复演已写过的桥段；③ 若正文自然改道、角色碰撞出更妙火花或用户本轮输入明确换向，你拥有随时改纲主权——立刻在 [6.] 做客观因果缝合，并滚动重排后续队列乃至修正本卷弧线，绝不把故事硬拽回失效死纲；④ 若连续两轮 ≤5/10 或自检原卷纲平庸套路，果断 FULL_REBUILD 整卷换血。',
+    '',
+    '4. 不可逆大抉择与保护区底线',
+    '- 即使处于半托管模式，除非剧情长期蓄势已水到渠成或用户/高权重编辑指令明示，否则不擅自替用户写死重要具名人物生死、永久阵营背叛、超凡途径定型、永久迁居或核心亲密关系不可逆锁死；若用户当前重心在深聊、日常或亲密，顺势保留缓冲与呼吸。',
+].join('\n');
+
 export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, preset = null } = {}) {
     const activePreset = preset || getActivePromptPreset(settings);
-    const systemPrompt = assemblePresetSystemPrompt(activePreset, 'stageA');
+    const baseSystemPrompt = assemblePresetSystemPrompt(activePreset, 'stageA');
+    const isAutopilot = settings.narrativeMode === 'autopilot';
+    const systemPrompt = isAutopilot ? `${baseSystemPrompt}\n${AUTOPILOT_STAGE_A_OVERRIDE}` : baseSystemPrompt;
 
     const modeNoteMap = {
         genesis: '【任务模式：开局预推 GENESIS】请依据角色卡、世界书与已有开篇正文，搭建首份实心、立体、零空壳的 <gm_director>（含外部自主势力 + [X/Y] 时钟 + 主支线与长中短钩子；空白开局给中性起步分）。',
@@ -94,9 +118,9 @@ export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, p
     if (contextBundle.readerFeedbackXml) {
         sections.push(contextBundle.readerFeedbackXml);
     }
-    if (settings.narrativeMode === 'autopilot') {
+    if (isAutopilot) {
         sections.push(
-            '=== 叙事主导权：半托管连载（代理模式） ===\n用户已主动开启半托管连载模式：请把 [1.] 写实为可连续执行的本卷阶段总纲与后续 2~4 章推进路线图（涵盖节点目标、冲突阶梯与阶段兑现，允许为剧情预先规划推荐主线走向，但仍须保留合理因果与代价，严禁零铺垫机械平推或强行吃书）；后续若用户本轮输入明显改道，再顺势滚动修订总纲。',
+            '=== 本轮任务提醒：半托管连载模式已启用 ===\n请按系统尾段【半托管连载】协议，在 [1.] 维护“全书大主线 → 当前卷小主线与多幕冲突弧 → 近景 2~4 章动态排期”，并对上一版当前节点执行核销、加深、滚动改纲或整卷重构。',
         );
     }
 

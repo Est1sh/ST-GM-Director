@@ -100,6 +100,11 @@ import {
     shouldTriggerArchitectInSettingsReady,
 } from './src/architect-runner.js';
 import { inspectBlueprintHealth } from './src/architect-prompt.js';
+import {
+    checkRemoteUpdate,
+    detectExtensionFolderName,
+    triggerExtensionUpdate,
+} from './src/update-checker.js';
 
 const RUNTIME_SYM = Symbol.for('st.gm-director-public.runtime');
 
@@ -1403,8 +1408,21 @@ function renderOverviewAndOrb() {
         const showAlert = Boolean(cfg.chapterArchitectEnabled && !hasWords);
         wordAlert.style.display = showAlert ? 'flex' : 'none';
     }
-    const ovNarr = modalRootEl.querySelector('#st-gmdp-ov-narrative-mode');
-    if (ovNarr) ovNarr.value = cfg.narrativeMode === 'autopilot' ? 'autopilot' : 'immersive';
+    const ovNarrBtns = modalRootEl.querySelectorAll('[data-narrative-mode]');
+    const curNarr = cfg.narrativeMode === 'autopilot' ? 'autopilot' : 'immersive';
+    ovNarrBtns.forEach(btn => btn.classList.toggle('is-active', btn.dataset.narrativeMode === curNarr));
+    const curAudit = cfg.auditFeedbackMode === 'always' || cfg.auditFeedbackMode === 'never' ? cfg.auditFeedbackMode : 'auto';
+    modalRootEl.querySelectorAll('[data-audit-mode]').forEach(btn => btn.classList.toggle('is-active', btn.dataset.auditMode === curAudit));
+    const auditDescEl = modalRootEl.querySelector('#st-gmdp-ov-audit-desc');
+    if (auditDescEl) {
+        const descMap = {
+            auto: '默认推荐：仅 ≤5 分 / 高风险 / 连低时向主模型与 Stage B 发送第 1~3 条无剧透诊断。',
+            always: '每轮都发完整第 1~5 条客观评价（低分发红警，高分发中性摘要，不吓模型）。',
+            never: '完全不发长评，最省 Token，仅注入 <gm_director> 后台大纲。',
+        };
+        auditDescEl.textContent = descMap[curAudit];
+    }
+    renderUpdateBanner();
 }
 
 function renderReaderNoteViews() {
@@ -1851,12 +1869,111 @@ function setActiveTab(tab) {
     if (tab === 'spoiler') renderSpoilerArea();
 }
 
+const updateState = {
+    checked: false,
+    checking: false,
+    hasUpdate: false,
+    remoteVersion: '',
+    updating: false,
+    updated: false,
+    shortCommitHash: '',
+    error: '',
+};
+
+function renderUpdateBanner() {
+    if (!modalRootEl) return;
+    const banner = modalRootEl.querySelector('#st-gmdp-update-banner');
+    const pill = modalRootEl.querySelector('#st-gmdp-update-pill');
+    const show = Boolean(updateState.hasUpdate || updateState.updated);
+    if (pill) {
+        pill.classList.toggle('is-hidden', !show);
+        pill.textContent = updateState.updated ? '已更新 · 点刷新' : `新版本 v${updateState.remoteVersion}`;
+    }
+    if (!banner) return;
+    banner.classList.toggle('is-hidden', !show);
+    banner.classList.toggle('is-done', updateState.updated);
+    if (!show) return;
+    const textEl = banner.querySelector('#st-gmdp-update-text');
+    const btnEl = banner.querySelector('#st-gmdp-update-btn');
+    if (updateState.updated) {
+        if (textEl) textEl.innerHTML = `<strong>已更新到 v${escapeHtml(updateState.remoteVersion)}</strong>${updateState.shortCommitHash ? `（<code>${escapeHtml(updateState.shortCommitHash)}</code>）` : ''}，刷新页面后生效（不会自动强刷打断聊天）。`;
+        if (btnEl) {
+            btnEl.disabled = false;
+            btnEl.innerHTML = '<i class="fa-solid fa-rotate-right"></i> 立即刷新页面';
+            btnEl.dataset.action = 'reload';
+        }
+    } else if (updateState.updating) {
+        if (textEl) textEl.innerHTML = `正在拉取 <strong>v${escapeHtml(updateState.remoteVersion)}</strong> 更新…`;
+        if (btnEl) {
+            btnEl.disabled = true;
+            btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 更新中…';
+        }
+    } else {
+        const errHint = updateState.error ? `<div style="font-size:11.5px;color:var(--gmdp-err);margin-top:3px;">${escapeHtml(updateState.error)}</div>` : '';
+        if (textEl) textEl.innerHTML = `<strong>发现新版本 v${escapeHtml(updateState.remoteVersion)}</strong>（当前 v${escapeHtml(APP_VERSION)}），无需再去扩展栏翻找，点右侧即可一键升级。${errHint}`;
+        if (btnEl) {
+            btnEl.disabled = false;
+            btnEl.innerHTML = '<i class="fa-solid fa-cloud-arrow-down"></i> 立即更新';
+            btnEl.dataset.action = 'update';
+        }
+    }
+}
+
+async function maybeCheckForUpdate(force = false) {
+    if (updateState.checking || updateState.updated) return;
+    updateState.checking = true;
+    try {
+        const res = await checkRemoteUpdate({ currentVersion: APP_VERSION, force });
+        updateState.checked = true;
+        if (res?.ok) {
+            updateState.remoteVersion = res.remoteVersion;
+            updateState.hasUpdate = Boolean(res.hasUpdate);
+            updateState.error = '';
+            renderUpdateBanner();
+        }
+    } finally {
+        updateState.checking = false;
+    }
+}
+
+async function handleOneClickUpdate() {
+    if (updateState.updated) {
+        if (typeof window !== 'undefined' && window.location) window.location.reload();
+        return;
+    }
+    if (updateState.updating) return;
+    updateState.updating = true;
+    updateState.error = '';
+    renderUpdateBanner();
+    try {
+        const extName = detectExtensionFolderName(import.meta.url);
+        const res = await triggerExtensionUpdate({
+            extensionName: extName,
+            getRequestHeaders: getContext()?.getRequestHeaders,
+        });
+        if (res.ok) {
+            updateState.updated = true;
+            updateState.hasUpdate = false;
+            updateState.shortCommitHash = res.shortCommitHash || '';
+            showTopToast('ready', `已更新至 v${updateState.remoteVersion}`, '点击横幅或按 Ctrl+F5 刷新生效', { autoHideMs: 6000 });
+        } else {
+            updateState.error = res.error || '更新失败，请在酒馆扩展面板手动点更新。';
+            showTopToast('error', '自动更新失败', updateState.error.slice(0, 64), { autoHideMs: 6000 });
+        }
+    } finally {
+        updateState.updating = false;
+        renderUpdateBanner();
+    }
+}
+
 function openModal(tab = 'overview') {
     if (!modalRootEl) mountFloatingModal();
     modalOpen = true;
     applyThemeClass();
     modalRootEl.classList.remove('is-hidden');
     setActiveTab(tab);
+    renderUpdateBanner();
+    void maybeCheckForUpdate(false);
 }
 
 function closeModal() {
@@ -2022,10 +2139,13 @@ function renderProfileEditorFields() {
     setVal('#st-gmdp-api-url', prof.apiUrl);
     setVal('#st-gmdp-api-key', prof.apiKey);
     setVal('#st-gmdp-model', prof.model);
-    setVal('#st-gmdp-transport', prof.transport || 'proxy');
     setVal('#st-gmdp-effort', prof.reasoningEffort || 'off');
     setVal('#st-gmdp-extra-headers', prof.extraHeadersJson || '');
     setVal('#st-gmdp-extra-body', prof.extraBodyJson || '');
+    const tr = prof.transport === 'direct' ? 'direct' : 'proxy';
+    modalRootEl.querySelectorAll('[data-transport]').forEach(btn => btn.classList.toggle('is-active', btn.dataset.transport === tr));
+    const roleVal = cfg.injectRole === 'user' ? 'user' : 'system';
+    modalRootEl.querySelectorAll('[data-inject-role]').forEach(btn => btn.classList.toggle('is-active', btn.dataset.injectRole === roleVal));
 }
 
 function mountFloatingModal() {
@@ -2047,6 +2167,7 @@ function mountFloatingModal() {
                     </div>
                 </div>
                 <div class="st-gmdp-top-actions">
+                    <button type="button" class="st-gmdp-update-pill is-hidden" id="st-gmdp-update-pill" title="点击跳转到总览更新"></button>
                     <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-open-logs" title="打开常驻运行日志小窗（Stage A + B）"><i class="fa-solid fa-terminal"></i> 日志<span id="st-gmdp-log-badge" class="st-gmdp-log-badge" style="display:none;"></span></button>
                     <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-open-sticky" title="弹出角落读者便利贴"><i class="fa-regular fa-note-sticky"></i> 便签小窗</button>
                     <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-theme-toggle" title="切换暗色/纸感亮色"><i class="fa-solid fa-circle-half-stroke"></i></button>
@@ -2070,6 +2191,10 @@ function mountFloatingModal() {
                 <main class="st-gmdp-stage">
                     <!-- Overview -->
                     <section class="st-gmdp-pane is-active" data-pane="overview">
+                        <div class="st-gmdp-update-banner is-hidden" id="st-gmdp-update-banner" role="status">
+                            <div id="st-gmdp-update-text" style="flex:1 1 220px;min-width:0;"></div>
+                            <button type="button" class="st-gmdp-btn st-gmdp-btn-sm st-gmdp-btn-primary" id="st-gmdp-update-btn" data-action="update"><i class="fa-solid fa-cloud-arrow-down"></i> 立即更新</button>
+                        </div>
                         <div class="st-gmdp-onboarding is-hidden" id="st-gmdp-onboarding-banner">
                             <div class="st-gmdp-onboarding-head">
                                 <span class="st-gmdp-onboarding-title"><i class="fa-solid fa-compass" style="color:var(--gmdp-accent);"></i> 首次使用 · 3 步快速启动（配置好自动隐藏）</span>
@@ -2165,19 +2290,32 @@ function mountFloatingModal() {
                                     </select>
                                 </div>
                                 <div class="st-gmdp-field st-gmdp-span-3">
-                                    <label>叙事主导权（按口味随时切，关回默认即恢复零干涉）</label>
-                                    <select id="st-gmdp-ov-narrative-mode">
-                                        <option value="immersive" ${(cfg.narrativeMode || 'immersive') === 'immersive' ? 'selected' : ''}>沉浸扮演（默认推荐）：绝不预设你的选择，你的 Input 视为角色念头/意图，世界随你改写</option>
-                                        <option value="autopilot" ${cfg.narrativeMode === 'autopilot' ? 'selected' : ''}>半托管连载（代理模式）：允许总编提前排好本卷阶段大纲，细纲优先按总纲推进，你的 Input 当微调方向</option>
-                                    </select>
+                                    <label>叙事主导权（双边一键切换，随时可改）</label>
+                                    <div class="st-gmdp-mode-grid" id="st-gmdp-ov-narrative-mode" role="group" aria-label="叙事主导权">
+                                        <button type="button" class="st-gmdp-mode-card ${(cfg.narrativeMode || 'immersive') === 'immersive' ? 'is-active' : ''}" data-narrative-mode="immersive">
+                                            <div class="st-gmdp-mode-card-head">
+                                                <span><i class="fa-solid fa-masks-theater"></i> 沉浸扮演</span>
+                                                <span class="st-gmdp-mode-badge">默认推荐</span>
+                                            </div>
+                                            <span class="st-gmdp-mode-desc">只锁外部世界与势力暗流，绝不预设你的选择；你的 Input 视为角色念头/意图，世界随你改写。</span>
+                                        </button>
+                                        <button type="button" class="st-gmdp-mode-card ${cfg.narrativeMode === 'autopilot' ? 'is-active' : ''}" data-narrative-mode="autopilot">
+                                            <div class="st-gmdp-mode-card-head">
+                                                <span><i class="fa-solid fa-compass-drafting"></i> 半托管连载</span>
+                                                <span class="st-gmdp-mode-badge">代理模式</span>
+                                            </div>
+                                            <span class="st-gmdp-mode-desc">提前排好「全书大主线 → 本卷多幕冲突弧 → 近景 2~4 章排期」，细纲按节点演进，明显改道仍随你滚动改纲。</span>
+                                        </button>
+                                    </div>
                                 </div>
                                 <div class="st-gmdp-field st-gmdp-span-3">
-                                    <label>上轮长评（&lt;director_audit&gt;）注入策略（含主模型与 Stage B，均 0 剧透后台底牌）</label>
-                                    <select id="st-gmdp-ov-audit-mode">
-                                        <option value="auto" ${(cfg.auditFeedbackMode || 'auto') === 'auto' ? 'selected' : ''}>自动红警（默认推荐）：仅 ≤5 分/高风险/连低时发送第 1~3 条诊断</option>
-                                        <option value="always" ${cfg.auditFeedbackMode === 'always' ? 'selected' : ''}>每轮始终发送：完整第 1~5 条评价（低分发红警，高分发中性摘要）</option>
-                                        <option value="never" ${cfg.auditFeedbackMode === 'never' ? 'selected' : ''}>从不发送：省 Token，仅注入 &lt;gm_director&gt; 后台大纲</option>
-                                    </select>
+                                    <label>上轮长评（&lt;director_audit&gt;）注入策略（含主模型与 Stage B，0 剧透后台底牌）</label>
+                                    <div class="st-gmdp-segmented is-wide" id="st-gmdp-ov-audit-mode" role="group" aria-label="上轮长评注入策略">
+                                        <button type="button" class="st-gmdp-seg-btn ${(cfg.auditFeedbackMode || 'auto') === 'auto' ? 'is-active' : ''}" data-audit-mode="auto">自动红警（推荐）</button>
+                                        <button type="button" class="st-gmdp-seg-btn ${cfg.auditFeedbackMode === 'always' ? 'is-active' : ''}" data-audit-mode="always">每轮始终发送</button>
+                                        <button type="button" class="st-gmdp-seg-btn ${cfg.auditFeedbackMode === 'never' ? 'is-active' : ''}" data-audit-mode="never">从不发送</button>
+                                    </div>
+                                    <div class="st-gmdp-hint" id="st-gmdp-ov-audit-desc" style="margin-top:4px;">默认推荐：仅 ≤5 分 / 高风险 / 连低时向主模型与 Stage B 发送第 1~3 条无剧透诊断。</div>
                                 </div>
                             </div>
                         </div>
@@ -2248,7 +2386,7 @@ function mountFloatingModal() {
                                 </div>
                                 <div class="st-gmdp-guide-item">
                                     <h5><i class="fa-solid fa-compass-drafting" style="color:var(--gmdp-accent);"></i> 沉浸扮演 vs 半托管连载（代理模式）</h5>
-                                    <p>在总览「叙事主导权」可一键切换：<strong>沉浸扮演（默认）</strong>只锁外部世界，绝不预设你的选择；<strong>半托管连载</strong>允许总编把本卷阶段总纲与后续 2~4 章路线提前排好，细纲优先按总纲推进，你的 Input 当执行微调（仍可在明显改道时动态修订）。</p>
+                                    <p>总览可一键双边切换：<strong>沉浸扮演（默认）</strong>只锁外部世界，绝不预设你的选择；<strong>半托管连载</strong>里，大纲负责「全书大主线 → 本卷多幕冲突弧（目标/阻碍/试探/代价/转折反转/高潮/新格局）→ 近景 2~4 章排期」，单章细纲用可自由叠加的复合四相拍活戏，正文改道仍随时滚动改纲。</p>
                                 </div>
                             </div>
                         </div>
@@ -2502,10 +2640,10 @@ function mountFloatingModal() {
                                 </div>
                                 <div class="st-gmdp-field">
                                     <label>请求通道</label>
-                                    <select id="st-gmdp-transport">
-                                        <option value="proxy" ${prof.transport !== 'direct' ? 'selected' : ''}>酒馆后端代理（proxy，推荐）</option>
-                                        <option value="direct" ${prof.transport === 'direct' ? 'selected' : ''}>浏览器直连（direct）</option>
-                                    </select>
+                                    <div class="st-gmdp-segmented is-wide" id="st-gmdp-transport" role="group" aria-label="请求通道">
+                                        <button type="button" class="st-gmdp-seg-btn ${prof.transport !== 'direct' ? 'is-active' : ''}" data-transport="proxy">后端代理（推荐）</button>
+                                        <button type="button" class="st-gmdp-seg-btn ${prof.transport === 'direct' ? 'is-active' : ''}" data-transport="direct">浏览器直连</button>
+                                    </div>
                                 </div>
                                 <div class="st-gmdp-field">
                                     <label>思考强度（reasoning_effort）</label>
@@ -2604,10 +2742,10 @@ function mountFloatingModal() {
                                     </div>
                                     <div class="st-gmdp-field">
                                         <label>注入角色</label>
-                                        <select id="st-gmdp-role">
-                                            <option value="system" ${cfg.injectRole !== 'user' ? 'selected' : ''}>系统（system，推荐）</option>
-                                            <option value="user" ${cfg.injectRole === 'user' ? 'selected' : ''}>用户（user，兼容反代）</option>
-                                        </select>
+                                        <div class="st-gmdp-segmented is-wide" id="st-gmdp-role" role="group" aria-label="注入角色">
+                                            <button type="button" class="st-gmdp-seg-btn ${cfg.injectRole !== 'user' ? 'is-active' : ''}" data-inject-role="system">system（推荐）</button>
+                                            <button type="button" class="st-gmdp-seg-btn ${cfg.injectRole === 'user' ? 'is-active' : ''}" data-inject-role="user">user（兼容）</button>
+                                        </div>
                                     </div>
                                     <div class="st-gmdp-field">
                                         <label>预设占位符（仅 preset_slot 模式）</label>
@@ -2899,8 +3037,32 @@ function mountFloatingModal() {
     bindVal('#st-gmdp-ov-max-words', 'targetMaxWords', v => Math.floor(parseFinite(v, 0, 0, 100000)), syncQuickWords);
     bindVal('#st-gmdp-ov-turns', 'historyTurns', v => Math.floor(parseFinite(v, 10, 1, 50)), syncQuickWords);
     bindVal('#st-gmdp-ov-pos', 'injectPosition', String, () => { syncQuickWords(); applyExtensionPrompt(null); });
-    bindVal('#st-gmdp-ov-narrative-mode', 'narrativeMode', v => (v === 'autopilot' ? 'autopilot' : 'immersive'));
-    bindVal('#st-gmdp-ov-audit-mode', 'auditFeedbackMode', v => (v === 'always' || v === 'never' ? v : 'auto'), () => applyExtensionPrompt(null));
+    bd.querySelector('#st-gmdp-update-pill')?.addEventListener('click', () => setActiveTab('overview'));
+    bd.querySelector('#st-gmdp-update-btn')?.addEventListener('click', () => { void handleOneClickUpdate(); });
+    bd.querySelectorAll('[data-narrative-mode]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const s = getSettings();
+            s.narrativeMode = btn.dataset.narrativeMode === 'autopilot' ? 'autopilot' : 'immersive';
+            saveSettings();
+            renderOverviewAndOrb();
+            showTopToast(
+                'ready',
+                s.narrativeMode === 'autopilot' ? '已切至：半托管连载' : '已切至：沉浸扮演',
+                s.narrativeMode === 'autopilot' ? 'Stage A 维护多幕卷纲与近景排期，明显改道仍随你修订' : '恢复默认零干涉模式，绝不预设你的选择',
+                { autoHideMs: 2800 },
+            );
+        });
+    });
+    bd.querySelectorAll('[data-audit-mode]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const v = btn.dataset.auditMode;
+            const s = getSettings();
+            s.auditFeedbackMode = v === 'always' || v === 'never' ? v : 'auto';
+            saveSettings();
+            applyExtensionPrompt(null);
+            renderOverviewAndOrb();
+        });
+    });
     bd.querySelector('#st-gmdp-ov-preset')?.addEventListener('change', e => {
         const s = getSettings(); s.activePresetId = e.target.value; selectedModuleId = ''; saveSettings(); renderPresetsPane();
     });
@@ -3037,7 +3199,15 @@ function mountFloatingModal() {
 
     bindVal('#st-gmdp-pos', 'injectPosition', String, () => applyExtensionPrompt(null));
     bindVal('#st-gmdp-depth', 'injectDepth', v => Math.max(0, Math.min(20, Math.floor(Number(v) || 0))), () => applyExtensionPrompt(null));
-    bindVal('#st-gmdp-role', 'injectRole', String, () => applyExtensionPrompt(null));
+    bd.querySelectorAll('[data-inject-role]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const s = getSettings();
+            s.injectRole = btn.dataset.injectRole === 'user' ? 'user' : 'system';
+            saveSettings();
+            bd.querySelectorAll('[data-inject-role]').forEach(b => b.classList.toggle('is-active', b.dataset.injectRole === s.injectRole));
+            applyExtensionPrompt(null);
+        });
+    });
     bindVal('#st-gmdp-slot-token', 'presetSlotToken', v => String(v || '').trim());
     bindVal('#st-gmdp-tail-re', 'tailPrefillRegex', v => String(v || '').trim());
     bindVal('#st-gmdp-retry', 'autoRetryCount', v => Math.max(0, Math.min(5, Math.floor(Number(v) || 0))));
@@ -3109,7 +3279,15 @@ function mountFloatingModal() {
     bindProfField('#st-gmdp-api-url', 'apiUrl', v => normalizeBaseUrl(v));
     bindProfField('#st-gmdp-api-key', 'apiKey', v => String(v || ''));
     bindProfField('#st-gmdp-model', 'model', v => String(v || '').trim());
-    bindProfField('#st-gmdp-transport', 'transport', v => (v === 'direct' ? 'direct' : 'proxy'));
+    bd.querySelectorAll('[data-transport]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const s = getSettings();
+            const p = resolveApiProfile(s, s.activeProfileId);
+            p.transport = btn.dataset.transport === 'direct' ? 'direct' : 'proxy';
+            saveSettings();
+            bd.querySelectorAll('[data-transport]').forEach(b => b.classList.toggle('is-active', b.dataset.transport === p.transport));
+        });
+    });
     bindProfField('#st-gmdp-effort', 'reasoningEffort', String);
     bindProfField('#st-gmdp-extra-headers', 'extraHeadersJson', v => String(v || '').trim());
     bindProfField('#st-gmdp-extra-body', 'extraBodyJson', v => String(v || '').trim());
@@ -3120,14 +3298,12 @@ function mountFloatingModal() {
         const urlEl = bd.querySelector('#st-gmdp-api-url');
         const keyEl = bd.querySelector('#st-gmdp-api-key');
         const modEl = bd.querySelector('#st-gmdp-model');
-        const trEl = bd.querySelector('#st-gmdp-transport');
         const efEl = bd.querySelector('#st-gmdp-effort');
         const ehEl = bd.querySelector('#st-gmdp-extra-headers');
         const ebEl = bd.querySelector('#st-gmdp-extra-body');
         if (urlEl) p.apiUrl = normalizeBaseUrl(urlEl.value);
         if (keyEl) p.apiKey = String(keyEl.value || '');
         if (modEl) p.model = String(modEl.value || '').trim();
-        if (trEl) p.transport = trEl.value === 'direct' ? 'direct' : 'proxy';
         if (efEl) p.reasoningEffort = String(efEl.value || 'off');
         if (ehEl) p.extraHeadersJson = String(ehEl.value || '').trim();
         if (ebEl) p.extraBodyJson = String(ebEl.value || '').trim();

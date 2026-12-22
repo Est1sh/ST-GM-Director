@@ -99,7 +99,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.1.1');
+    assert.equal(manifest.version, '1.2.0');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -839,10 +839,12 @@ test('transport guards & runtime log & default medium effort', () => {
     assert.equal(unwrapJsonShell('bad', null), 'bad');
 });
 
-// 9e. v1.1.1 dynamic Stage B blueprint scaling & narrativeMode (immersive vs autopilot)
-const { resolveEffectiveBlueprintRange, buildArchitectUserMessages: buildArchMsgsV111 } = await import('../src/architect-prompt.js');
-const { buildDirectorUserMessages: buildDirMsgsV111 } = await import('../src/director-prompt.js');
-test('v1.1.1 dynamic blueprint scaling & narrativeMode isolation', () => {
+// 9e. v1.2.0 dynamic Stage B blueprint scaling (One-Home), multi-act autopilot closed loop & in-UI update checker
+const { resolveEffectiveBlueprintRange, buildArchitectUserMessages: buildArchMsgsV12, AUTOPILOT_STAGE_B_OVERRIDE } = await import('../src/architect-prompt.js');
+const { buildDirectorUserMessages: buildDirMsgsV12, AUTOPILOT_STAGE_A_OVERRIDE } = await import('../src/director-prompt.js');
+const { compareSemver, detectExtensionFolderName, checkRemoteUpdate, resetUpdateCheckCache, triggerExtensionUpdate } = await import('../src/update-checker.js');
+
+test('v1.2.0 One-Home blueprint scaling, multi-act autopilot closed loop & zero-pollution', () => {
     assert.deepEqual(resolveEffectiveBlueprintRange({ min: 1000, max: 2000 }, {}), { min: 300, max: 550, scaled: true });
     assert.deepEqual(resolveEffectiveBlueprintRange({ min: 2000, max: 4000 }, {}), { min: 450, max: 800, scaled: true });
     assert.deepEqual(resolveEffectiveBlueprintRange({ min: 6000, max: 8000 }, {}), { min: 800, max: 1350, scaled: true });
@@ -850,16 +852,87 @@ test('v1.1.1 dynamic blueprint scaling & narrativeMode isolation', () => {
         resolveEffectiveBlueprintRange({ min: 1000, max: 2000 }, { blueprintIdealMinChars: 500, blueprintIdealMaxChars: 900 }),
         { min: 500, max: 900, scaled: false },
     );
-    const immArch = buildArchMsgsV111({ targetWordRange: { min: 1000, max: 2000, label: '1000~2000 字', densityTier: 'compact' }, userImpulse: '推门' }, { settings: { narrativeMode: 'immersive' } });
+
+    // Every builtin Stage B role module must defer char range to task header (no hardcoded 700~1,150 / 650~1,050 clash)
+    for (const preset of createBuiltinPresets()) {
+        const bRole = preset.stageB[0]?.content || '';
+        assert.equal(/700~1,150|650~1,050/.test(bRole), false, `${preset.id} stageB role must not hardcode conflicting blueprint range`);
+        assert.ok(bRole.includes('动态目标字数区间'), `${preset.id} stageB role must defer to dynamic task header`);
+    }
+
+    const immArch = buildArchMsgsV12({ targetWordRange: { min: 1000, max: 2000, label: '1000~2000 字', densityTier: 'compact' }, userImpulse: '推门' }, { settings: { narrativeMode: 'immersive' } });
     assert.ok(immArch[1].content.includes('约 300~550 字'), 'Stage B prompt must scale down for compact prose');
-    assert.equal(immArch[1].content.includes('半托管连载'), false, 'immersive default must not leak autopilot instruction');
-    const autoArch = buildArchMsgsV111({ targetWordRange: { min: 1000, max: 2000, label: '1000~2000 字', densityTier: 'compact' }, userImpulse: '推门' }, { settings: { narrativeMode: 'autopilot' } });
-    assert.ok(autoArch[1].content.includes('半托管连载'), 'autopilot must inject Stage B steering block');
-    assert.equal(buildDirMsgsV111({ mode: 'auto' }, { settings: { narrativeMode: 'immersive' } })[1].content.includes('半托管连载'), false);
-    assert.ok(buildDirMsgsV111({ mode: 'auto' }, { settings: { narrativeMode: 'autopilot' } })[1].content.includes('半托管连载'));
+    assert.equal(immArch[0].content.includes('半托管连载'), false, 'immersive system prompt must stay clean');
+    assert.equal(immArch[1].content.includes('半托管连载'), false, 'immersive user prompt must stay clean');
+
+    const autoArch = buildArchMsgsV12({ targetWordRange: { min: 1000, max: 2000, label: '1000~2000 字', densityTier: 'compact' }, userImpulse: '推门' }, { settings: { narrativeMode: 'autopilot' } });
+    assert.ok(autoArch[0].content.includes(AUTOPILOT_STAGE_B_OVERRIDE), 'autopilot must append Stage B override to system prompt');
+    assert.ok(autoArch[0].content.includes('偏航让位权') && autoArch[0].content.includes('自由混合叠加'), 'Stage B autopilot must separate hybrid 4-phase and allow user override');
+
+    const immDir = buildDirMsgsV12({ mode: 'auto' }, { settings: { narrativeMode: 'immersive' } });
+    assert.equal(immDir[0].content.includes('半托管连载'), false);
+    assert.equal(immDir[1].content.includes('半托管连载'), false);
+
+    const autoDir = buildDirMsgsV12({ mode: 'auto' }, { settings: { narrativeMode: 'autopilot' } });
+    assert.ok(autoDir[0].content.includes(AUTOPILOT_STAGE_A_OVERRIDE), 'autopilot must append Stage A override to system prompt');
+    assert.ok(autoDir[0].content.includes('全书大主线') && autoDir[0].content.includes('多幕戏剧弧线') && autoDir[0].content.includes('滚动改纲闭环'), 'Stage A autopilot must define full multi-act closed loop');
+
     const idxSrc = fs.readFileSync(path.join(ROOT, 'index.js'), 'utf8');
     assert.ok(idxSrc.includes('id="st-gmdp-word-alert"') && idxSrc.includes('data-quick-words="1000,2000"'), 'overview must show word-range alert with quick pills');
-    assert.ok(idxSrc.includes('id="st-gmdp-ov-narrative-mode"') && idxSrc.includes('推荐玩法甜点区'), 'must include narrativeMode selector and sweet-spot guide');
+    assert.ok(idxSrc.includes('id="st-gmdp-update-banner"') && idxSrc.includes('id="st-gmdp-update-btn"'), 'must mount in-UI one-click update banner');
+    assert.ok(idxSrc.includes('data-narrative-mode="immersive"') && idxSrc.includes('data-narrative-mode="autopilot"'), 'narrativeMode must use dual side-by-side button cards');
+    assert.ok(idxSrc.includes('data-audit-mode="auto"') && idxSrc.includes('data-transport="proxy"') && idxSrc.includes('data-inject-role="system"'), '2/3-way toggles must use segmented buttons');
+});
+
+test('v1.2.0 update checker: semver, cache, scope detect & fallback', async () => {
+    assert.equal(compareSemver('1.2.0', '1.1.9'), 1);
+    assert.equal(compareSemver('1.2.0', '1.2.0'), 0);
+    assert.equal(compareSemver('1.1.9', '1.2.0'), -1);
+    assert.equal(detectExtensionFolderName('http://127.0.0.1:8000/scripts/extensions/third-party/ST-GM-Director/index.js'), 'ST-GM-Director');
+    assert.equal(detectExtensionFolderName(''), 'ST-GM-Director');
+
+    resetUpdateCheckCache();
+    let calls = 0;
+    const mockFetch = async () => {
+        calls++;
+        return { ok: true, json: async () => ({ version: '1.3.0' }) };
+    };
+    const r1 = await checkRemoteUpdate({ currentVersion: '1.2.0', fetchFn: mockFetch });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.hasUpdate, true);
+    assert.equal(r1.remoteVersion, '1.3.0');
+    const r2 = await checkRemoteUpdate({ currentVersion: '1.3.0', fetchFn: mockFetch });
+    assert.equal(r2.cached, true);
+    assert.equal(r2.hasUpdate, false);
+    assert.equal(calls, 1, 'second check within TTL must use memory cache');
+
+    const failRes = await checkRemoteUpdate({ currentVersion: '1.2.0', force: true, fetchFn: async () => { throw new Error('offline'); } });
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.hasUpdate, false);
+
+    // 404 on local scope falls back to global=true
+    const seen = [];
+    const updRes = await triggerExtensionUpdate({
+        extensionName: 'ST-GM-Director',
+        fetchFn: async (url, opts) => {
+            if (url === '/api/extensions/discover') return { ok: false };
+            seen.push(JSON.parse(opts.body));
+            if (seen.length === 1) return { ok: false, status: 404, text: async () => 'missing' };
+            return { ok: true, status: 200, json: async () => ({ isUpToDate: false, shortCommitHash: 'abc1234' }) };
+        },
+    });
+    assert.equal(updRes.ok, true);
+    assert.equal(updRes.global, true);
+    assert.equal(updRes.shortCommitHash, 'abc1234');
+    assert.equal(seen.length, 2);
+
+    const denyRes = await triggerExtensionUpdate({
+        extensionName: 'ST-GM-Director',
+        global: true,
+        fetchFn: async () => ({ ok: false, status: 403, text: async () => 'forbidden' }),
+    });
+    assert.equal(denyRes.ok, false);
+    assert.ok(denyRes.error.includes('管理员'));
 });
 
 // 10. Real index.js DOM-stub integration smoke test

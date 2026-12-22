@@ -32,14 +32,32 @@ export function resolveEffectiveBlueprintRange(targetWordRange = null, settings 
     return { min: rawMin, max: rawMax, scaled: false };
 }
 
+export const AUTOPILOT_STAGE_B_OVERRIDE = [
+    '',
+    '==================== 叙事主导权覆盖：半托管连载（代理模式） ====================',
+    '用户已主动切换至【半托管连载模式】。本节仅覆盖前文“仅被动等待用户输入起手方向”的限制；五栏骨架、三引擎剪辑、禁剧透 [1.] 终局底牌、日常/亲密保护区、六项不可逆大抉择护栏与动态字数上限依然全部有效。',
+    '',
+    '1. 优先承接当前卷纲节点（活戏执行，禁念大纲）',
+    '- 读取 <gm_director>[1.] 中「近景动态推进队列」的当前待拍节点，理解它在当前卷多幕弧线（目标/阻碍/试探/代价/转折/反转/高潮/余波钩连）中的戏剧位置与情绪拉扯方向，把它落实为本单章的具体物理空间、冲突折光与天平位移。',
+    '- 严禁把 [1.] 里尚属后台深锁的卷末底牌、终局真相或反转答案提前透传到前台。',
+    '',
+    '2. 复合四相执行（自由叠加，非机械四选一）',
+    '- “展现 / 铺垫 / 兑现 / 余波”只作本单章排戏工具，允许按戏气自由混合叠加（如展现兼铺垫、兑现兼收余波），不必死抠单一标签。',
+    '',
+    '3. 用户输入定位与偏航让位权',
+    '- 默认把本轮用户输入视作执行细节、台词口味或临时微调，丝滑融入当前节点的推进中；',
+    '- 一旦用户输入明显与当前节点反方向（如主动逃离、掀桌改道、或明确只想放松/深聊/亲密），立刻以用户输入优先，不硬掰回旧节点，并在 [章末落点] 简短标明“本轮已偏离当前节点，待宏观滚动修订”。',
+].join('\n');
+
 export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, preset = null } = {}) {
     const activePreset = preset || getActivePromptPreset(settings);
-    const systemPrompt = assemblePresetSystemPrompt(activePreset, 'stageB');
+    const baseSystemPrompt = assemblePresetSystemPrompt(activePreset, 'stageB');
 
     const bpRange = resolveEffectiveBlueprintRange(contextBundle.targetWordRange, settings);
     const minBp = bpRange.min;
     const maxBp = bpRange.max;
     const isAutopilot = settings.narrativeMode === 'autopilot';
+    const systemPrompt = isAutopilot ? `${baseSystemPrompt}\n${AUTOPILOT_STAGE_B_OVERRIDE}` : baseSystemPrompt;
 
     const sections = [
         `【任务模式：单章细纲精排 STAGE B】请仅针对接下来这一单章，输出约 ${minBp}~${maxBp} 字紧凑纯骨架 <chapter_blueprint>...</chapter_blueprint>（不给过往章节打分、不重写全卷大纲、不透传后台底牌）。`,
@@ -106,7 +124,7 @@ export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, 
 
     if (isAutopilot) {
         sections.push(
-            '=== 叙事主导权：半托管连载（代理模式） ===\n用户已主动开启半托管连载模式：请优先承接并扎实推进宏观 <gm_director> 已规划好的本卷阶段总纲节点，把下方用户输入当作执行细节或微调意见；仅在用户明确提出重大改向时才调整原路线，同时严守既有硬事实与 [1.] 零剧透防火墙。',
+            '=== 本轮任务提醒：半托管连载模式已启用 ===\n请按系统尾段【半托管连载】协议优先承接 <gm_director>[1.] 当前待拍节点（严守 [1.] 底牌零剧透），把下方用户输入作执行微调；若明显改道则以用户输入优先并在 [章末落点] 标注偏航待修订。',
         );
     }
 
