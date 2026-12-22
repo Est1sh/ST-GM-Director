@@ -2290,170 +2290,26 @@ function mountFloatingModal() {
                         </div>
 
                         <div class="st-gmdp-card">
-                            <div class="st-gmdp-card-title">注入位置与角色（零侵入原生接口，不改写世界书）</div>
-                            <div class="st-gmdp-field-grid-3">
-                                <div class="st-gmdp-field">
-                                    <label>注入位置</label>
-                                    <select id="st-gmdp-pos">
-                                        <option value="in_chat" ${cfg.injectPosition === 'in_chat' ? 'selected' : ''}>聊天内 IN_CHAT（推荐）</option>
-                                        <option value="in_prompt" ${cfg.injectPosition === 'in_prompt' ? 'selected' : ''}>主提示末尾 IN_PROMPT</option>
-                                        <option value="before_prompt" ${cfg.injectPosition === 'before_prompt' ? 'selected' : ''}>最前置 BEFORE_PROMPT</option>
-                                        <option value="preset_slot" ${cfg.injectPosition === 'preset_slot' ? 'selected' : ''}>预设占位符（高级）</option>
-                                    </select>
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label>IN_CHAT 深度（1=最新输入前）</label>
-                                    <input type="number" id="st-gmdp-depth" min="0" max="20" value="${cfg.injectDepth}" />
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label>注入角色</label>
-                                    <select id="st-gmdp-role">
-                                        <option value="system" ${cfg.injectRole !== 'user' ? 'selected' : ''}>system（推荐）</option>
-                                        <option value="user" ${cfg.injectRole === 'user' ? 'selected' : ''}>user（兼容部分反代）</option>
-                                    </select>
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label>预设占位符（仅 preset_slot 模式）</label>
-                                    <input type="text" id="st-gmdp-slot-token" value="${escapeHtml(cfg.presetSlotToken || '')}" placeholder="[[GM_DIRECTOR_SLOT]]" />
-                                </div>
-                                <div class="st-gmdp-field st-gmdp-field-full">
-                                    <label>自定义尾锁识别正则（可选，防止占位符兜底误插在 prefill 后）</label>
-                                    <input type="text" id="st-gmdp-tail-re" value="${escapeHtml(cfg.tailPrefillRegex || '')}" placeholder="留空仅避开 assistant 尾消息" />
-                                </div>
+                            <div class="st-gmdp-card-head">
+                                <span class="st-gmdp-card-title">Stage B · 发包前单章细纲（开关与额度）</span>
+                                <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;">
+                                    <input type="checkbox" id="st-gmdp-arch-enabled" ${cfg.chapterArchitectEnabled ? 'checked' : ''} /> 开启单章细纲
+                                </label>
+                            </div>
+                            <div class="st-gmdp-hint" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                <span>Stage B 额度：</span>
+                                <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-arch-maxtok-preset="8192">8K</button>
+                                <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-arch-maxtok-preset="16384">16K</button>
+                                <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-arch-maxtok-preset="32000">32K</button>
+                                <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-arch-maxtok-preset="60000">60K</button>
+                                <span>（报错/超时自动跳过不卡对话）</span>
                             </div>
                         </div>
 
                         <div class="st-gmdp-card">
-                            <div class="st-gmdp-card-title">Stage B · 发包前单章细纲（原生 generate_interceptor）</div>
-                            <div class="st-gmdp-check-row">
-                                <label><input type="checkbox" id="st-gmdp-arch-enabled" ${cfg.chapterArchitectEnabled ? 'checked' : ''} /> 开启单章细纲</label>
-                                <label><input type="checkbox" id="st-gmdp-arch-reuse" ${cfg.architectReuseOnRegenerate ? 'checked' : ''} /> 重抽时复用未变细纲</label>
-                                <label><input type="checkbox" id="st-gmdp-arch-skip-combat" ${cfg.architectSkipInCombat ? 'checked' : ''} /> 按正则跳过战斗回合</label>
+                            <div class="st-gmdp-card-head">
+                                <span class="st-gmdp-card-title">诊断与配置备份</span>
                             </div>
-                            <div class="st-gmdp-field-grid-3">
-                                <div class="st-gmdp-field">
-                                    <label>细纲 API 配置</label>
-                                    <select id="st-gmdp-arch-prof-select"><option value="">继承主配置</option>${buildApiProfileOptions(cfg, cfg.architectProfileId)}</select>
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label>细纲覆盖模型（可选）</label>
-                                    <input type="text" id="st-gmdp-arch-model" list="st-gmdp-model-list" value="${escapeHtml(cfg.architectModel || '')}" placeholder="留空继承配置" />
-                                    <div class="st-gmdp-model-picker-wrap is-hidden" id="st-gmdp-arch-model-picker-wrap">
-                                        <select id="st-gmdp-arch-model-picker" aria-label="选择细纲模型"></select>
-                                    </div>
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label>细纲思考强度（reasoning_effort）</label>
-                                    <select id="st-gmdp-arch-effort">
-                                        <option value="inherit" ${(cfg.architectReasoningEffort || 'inherit') === 'inherit' ? 'selected' : ''}>继承主配置</option>
-                                        <option value="off" ${cfg.architectReasoningEffort === 'off' ? 'selected' : ''}>off（关闭/最快）</option>
-                                        <option value="low" ${cfg.architectReasoningEffort === 'low' ? 'selected' : ''}>low</option>
-                                        <option value="medium" ${cfg.architectReasoningEffort === 'medium' ? 'selected' : ''}>medium</option>
-                                        <option value="high" ${cfg.architectReasoningEffort === 'high' ? 'selected' : ''}>high</option>
-                                    </select>
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label>重试/超时(s)/MaxTok</label>
-                                    <div class="st-gmdp-triple-grid">
-                                        <input type="number" id="st-gmdp-arch-retry" min="0" max="2" value="${cfg.architectRetryCount}" />
-                                        <input type="number" id="st-gmdp-arch-timeout" min="15" max="180" value="${cfg.architectTimeoutSec}" />
-                                        <input type="number" id="st-gmdp-arch-maxtok" min="1024" max="65536" step="512" value="${cfg.architectMaxTokens}" />
-                                    </div>
-                                    <div class="st-gmdp-hint" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;">
-                                        <span>Stage B 额度：</span>
-                                        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-arch-maxtok-preset="8192">8K</button>
-                                        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-arch-maxtok-preset="16384">16K</button>
-                                        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-arch-maxtok-preset="32000">32K</button>
-                                        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-arch-maxtok-preset="60000">60K</button>
-                                    </div>
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label>战斗开始标记正则（可选）</label>
-                                    <input type="text" id="st-gmdp-combat-start" value="${escapeHtml(cfg.combatStartRegex || '')}" placeholder="留空不检测" />
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label>战斗结束标记正则（可选）</label>
-                                    <input type="text" id="st-gmdp-combat-end" value="${escapeHtml(cfg.combatEndRegex || '')}" placeholder="留空不检测" />
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label>场外讨论变量名（可选）</label>
-                                    <input type="text" id="st-gmdp-ooc-var" value="${escapeHtml(cfg.oocVariableName || '')}" placeholder="留空不检测" />
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="st-gmdp-card">
-                            <div class="st-gmdp-card-title">自填规则：目标字数、标签清洗、上下文读取与输出体检</div>
-                            <div class="st-gmdp-hint">下方所有“输出体检”开关<strong>仅检查导演自己生成的后台笔记，绝不会删改你的聊天正文或用户输入</strong>。拿不准含义可悬停文字查看说明，或点上方「参数大白话词典」。</div>
-                            <div class="st-gmdp-field-grid-3">
-                                <div class="st-gmdp-field">
-                                    <label title="希望主正文每章大概多少字；填 0 代表按上下文动态适配">目标最小字数（0=动态）</label>
-                                    <input type="number" id="st-gmdp-min-words" min="0" max="50000" value="${cfg.targetMinWords}" />
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label title="希望主正文每章大概上限多少字；填 0 代表动态适配">目标最大字数（0=动态）</label>
-                                    <input type="number" id="st-gmdp-max-words" min="0" max="50000" value="${cfg.targetMaxWords}" />
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label title="可选：如果你使用的酒馆预设里有字数宏，可填在这里自动读取">自定义字数宏（可选）</label>
-                                    <input type="text" id="st-gmdp-word-macro" value="${escapeHtml(cfg.targetWordMacro || '')}" placeholder="如 {{getvar::len}}" />
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label title="如果主模型正文被包在自定义 XML 标签内（如 <content>...</content>），在这里填标签名；纯文本留空">正文提取 XML 标签（留空=纯文本）</label>
-                                    <input type="text" id="st-gmdp-prose-tag" value="${escapeHtml(cfg.proseTag || '')}" placeholder="如 content 或留空" />
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label title="逗号分隔。发给导演前自动剔除这些思考标签里的内容，省 Token 防干扰">思考隐藏标签列表（自动剔除）</label>
-                                    <input type="text" id="st-gmdp-think-tags" value="${escapeHtml(cfg.thinkingTags || '')}" />
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label title="逗号分隔。发给导演前自动忽略这些非正文块（如状态栏/选项/变量更新）">忽略块标签列表（自动剔除）</label>
-                                    <input type="text" id="st-gmdp-skip-tags" value="${escapeHtml(cfg.skipBlockTags || '')}" />
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label title="全书累计净字数小于该值时视作开篇展现期，提醒导演先立世不急着强行爆发大高潮">开篇展现期字数阈值</label>
-                                    <input type="number" id="st-gmdp-open-chars" min="0" max="200000" step="1000" value="${cfg.openingPhaseMaxChars}" />
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label title="仅用于 Stage B 体检栏提示细纲是否偏短，不会截断输出">细纲理想下限字数</label>
-                                    <input type="number" id="st-gmdp-bp-min" min="100" max="3000" value="${cfg.blueprintIdealMinChars}" />
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label title="仅用于 Stage B 体检栏提示细纲是否偏长，不会截断输出">细纲理想上限字数</label>
-                                    <input type="number" id="st-gmdp-bp-max" min="300" max="6000" value="${cfg.blueprintIdealMaxChars}" />
-                                </div>
-                            </div>
-                            <div class="st-gmdp-check-group">
-                                <div class="st-gmdp-check-group-title">① 导演输出体检 <span class="st-gmdp-check-group-sub">（只校验导演笔记，不改你的聊天消息）</span></div>
-                                <div class="st-gmdp-check-row">
-                                    <label title="你在「提示词预设」里大幅改了标签或标题后，勾这个可以防止校验反复报错"><input type="checkbox" id="st-gmdp-lenient" ${cfg.lenientParsing ? 'checked' : ''} /> 宽松解析模式（自改预设标签防报错）</label>
-                                    <label title="检测导演笔记里是否误写了 HP/MP/SP/EXP/Lv 等游戏面板数值词"><input type="checkbox" id="st-gmdp-chk-panel" ${cfg.blockPanelStats ? 'checked' : ''} /> 禁面板数值词（HP/MP/Lv）</label>
-                                    <label title="检测导演笔记里是否打破第四面墙写出“玩家 / <input> / 回合指令”，不会删改你的输入"><input type="checkbox" id="st-gmdp-chk-offscreen" ${cfg.blockOffscreenWords ? 'checked' : ''} /> 禁打破第四面墙（“玩家”/&lt;input&gt;）</label>
-                                    <label title="提醒导演改用角色本名或 {{user}} 称呼你，不要直接写裸“主角”二字"><input type="checkbox" id="st-gmdp-chk-protag" ${cfg.blockBareProtag ? 'checked' : ''} /> 禁裸写“主角”（改叫本名或 {{user}}）</label>
-                                    <label title="用本地规则统计中文对话比例、感叹号、跑腿词等读感数据给导演参考；英文卡建议关闭"><input type="checkbox" id="st-gmdp-telemetry" ${cfg.enableProseTelemetry ? 'checked' : ''} /> 中文读感遥测（英文卡建议关）</label>
-                                </div>
-                            </div>
-                            <div class="st-gmdp-check-group">
-                                <div class="st-gmdp-check-group-title">② 上下文读取与清洗 <span class="st-gmdp-check-group-sub">（决定发给导演参考哪些资料）</span></div>
-                                <div class="st-gmdp-check-row">
-                                    <label title="读取当前角色卡自带的蓝灯/绿灯世界书条目（含 1 跳递归）"><input type="checkbox" id="st-gmdp-wi" ${cfg.includeCharacterWorldbook ? 'checked' : ''} /> 读角色绑定世界书</label>
-                                    <label title="若安装了 ST-Prompt-Template，只读编译 EJS 动态世界书；没装会自动跳过不报错"><input type="checkbox" id="st-gmdp-ejs" ${cfg.wiRenderEjs !== false ? 'checked' : ''} /> 编译 EJS（无插件自动跳过）</label>
-                                    <label title="自动过滤世界书中标记了 [mvu_update] 的变量更新指令条目，省 Token 防干扰"><input type="checkbox" id="st-gmdp-skip-mvu" ${cfg.skipMvuUpdateEntries !== false ? 'checked' : ''} /> 跳过 [mvu_update] 变量指令</label>
-                                    <label title="把你酒馆里开启的显示/清洗正则跑一遍后再交给导演，避免读到界面装饰代码"><input type="checkbox" id="st-gmdp-regex" ${cfg.applyStRegex !== false ? 'checked' : ''} /> 应用酒馆正则</label>
-                                    <label title="把当前角色卡的人物与世界设定摘要发给导演"><input type="checkbox" id="st-gmdp-card" ${cfg.includeCard ? 'checked' : ''} /> 读角色卡设定</label>
-                                    <label title="把你在酒馆设置的个人角色档案（Persona）发给导演，方便理解你的性格底色防 OOC"><input type="checkbox" id="st-gmdp-persona" ${cfg.includePersona ? 'checked' : ''} /> 读你的 Persona 人设档案</label>
-                                    <label title="如果卡片使用 MVU 状态变量（stat_data），裁剪噪声后发给导演参考当前道具/进度"><input type="checkbox" id="st-gmdp-mvu" ${cfg.includeMvu ? 'checked' : ''} /> 读 stat_data 状态变量</label>
-                                </div>
-                            </div>
-                            <div class="st-gmdp-check-group">
-                                <div class="st-gmdp-check-group-title">③ 运行与界面开关</div>
-                                <div class="st-gmdp-check-row">
-                                    <label title="开启后可实时在顶部提示条和总览里看到生成字数进度"><input type="checkbox" id="st-gmdp-stream" ${cfg.stream ? 'checked' : ''} /> SSE 流式输出</label>
-                                    <label title="避免把第 0 楼的开场白当成第 1 章去复盘打分"><input type="checkbox" id="st-gmdp-skip0" ${cfg.skipFirstMessage ? 'checked' : ''} /> 跳过首楼开场白</label>
-                                    <label title="隐藏右下角悬浮球后，仍可在酒馆扩展菜单或扩展面板里打开工作台"><input type="checkbox" id="st-gmdp-show-orb" ${cfg.showFloatingOrb !== false ? 'checked' : ''} /> 显示右下角悬浮球</label>
-                                </div>
-                            </div>
-                            <div class="st-gmdp-divider"></div>
                             <div class="st-gmdp-btn-row">
                                 <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-copy-diag"><i class="fa-solid fa-stethoscope"></i> 复制脱敏诊断报告</button>
                                 <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-export-cfg">导出配置（自动剥离 API Key）</button>
@@ -2463,6 +2319,163 @@ function mountFloatingModal() {
                             </div>
                             <div class="st-gmdp-hint">反馈 Bug 时优先点「复制脱敏诊断报告」：自动剥离 API Key、请求头与所有剧情/留言原文。proxy 模式下「拉取模型」不转发自定义请求头，需要时请切 direct 或手填模型名。</div>
                         </div>
+
+                        <details id="st-gmdp-advanced-details" class="st-gmdp-card">
+                            <summary style="cursor:pointer;font-weight:600;font-size:13px;padding:2px 0;">高级设置（默认已调优，新手请勿乱改）</summary>
+                            <div style="display:flex;flex-direction:column;gap:12px;margin-top:12px;">
+                                <div class="st-gmdp-card-title">注入位置与角色（零侵入原生接口，不改写世界书）</div>
+                                <div class="st-gmdp-field-grid-3">
+                                    <div class="st-gmdp-field">
+                                        <label>注入位置</label>
+                                        <select id="st-gmdp-pos">
+                                            <option value="in_chat" ${cfg.injectPosition === 'in_chat' ? 'selected' : ''}>聊天内 IN_CHAT（推荐）</option>
+                                            <option value="in_prompt" ${cfg.injectPosition === 'in_prompt' ? 'selected' : ''}>主提示末尾 IN_PROMPT</option>
+                                            <option value="before_prompt" ${cfg.injectPosition === 'before_prompt' ? 'selected' : ''}>最前置 BEFORE_PROMPT</option>
+                                            <option value="preset_slot" ${cfg.injectPosition === 'preset_slot' ? 'selected' : ''}>预设占位符（高级）</option>
+                                        </select>
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label>IN_CHAT 深度（1=最新输入前）</label>
+                                        <input type="number" id="st-gmdp-depth" min="0" max="20" value="${cfg.injectDepth}" />
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label>注入角色</label>
+                                        <select id="st-gmdp-role">
+                                            <option value="system" ${cfg.injectRole !== 'user' ? 'selected' : ''}>system（推荐）</option>
+                                            <option value="user" ${cfg.injectRole === 'user' ? 'selected' : ''}>user（兼容部分反代）</option>
+                                        </select>
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label>预设占位符（仅 preset_slot 模式）</label>
+                                        <input type="text" id="st-gmdp-slot-token" value="${escapeHtml(cfg.presetSlotToken || '')}" placeholder="[[GM_DIRECTOR_SLOT]]" />
+                                    </div>
+                                    <div class="st-gmdp-field st-gmdp-field-full">
+                                        <label>自定义尾锁识别正则（可选，防止占位符兜底误插在 prefill 后）</label>
+                                        <input type="text" id="st-gmdp-tail-re" value="${escapeHtml(cfg.tailPrefillRegex || '')}" placeholder="留空仅避开 assistant 尾消息" />
+                                    </div>
+                                </div>
+                                <div class="st-gmdp-divider"></div>
+                                <div class="st-gmdp-card-title">Stage B 高级参数与战斗/场外跳过正则</div>
+                                <div class="st-gmdp-check-row">
+                                    <label><input type="checkbox" id="st-gmdp-arch-reuse" ${cfg.architectReuseOnRegenerate ? 'checked' : ''} /> 重抽时复用未变细纲</label>
+                                    <label><input type="checkbox" id="st-gmdp-arch-skip-combat" ${cfg.architectSkipInCombat ? 'checked' : ''} /> 按正则跳过战斗回合</label>
+                                </div>
+                                <div class="st-gmdp-field-grid-3">
+                                    <div class="st-gmdp-field">
+                                        <label>细纲 API 配置</label>
+                                        <select id="st-gmdp-arch-prof-select"><option value="">继承主配置</option>${buildApiProfileOptions(cfg, cfg.architectProfileId)}</select>
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label>细纲覆盖模型（可选）</label>
+                                        <input type="text" id="st-gmdp-arch-model" list="st-gmdp-model-list" value="${escapeHtml(cfg.architectModel || '')}" placeholder="留空继承配置" />
+                                        <div class="st-gmdp-model-picker-wrap is-hidden" id="st-gmdp-arch-model-picker-wrap">
+                                            <select id="st-gmdp-arch-model-picker" aria-label="选择细纲模型"></select>
+                                        </div>
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label>细纲思考强度（reasoning_effort）</label>
+                                        <select id="st-gmdp-arch-effort">
+                                            <option value="inherit" ${(cfg.architectReasoningEffort || 'inherit') === 'inherit' ? 'selected' : ''}>继承主配置</option>
+                                            <option value="off" ${cfg.architectReasoningEffort === 'off' ? 'selected' : ''}>off（关闭/最快）</option>
+                                            <option value="low" ${cfg.architectReasoningEffort === 'low' ? 'selected' : ''}>low</option>
+                                            <option value="medium" ${cfg.architectReasoningEffort === 'medium' ? 'selected' : ''}>medium</option>
+                                            <option value="high" ${cfg.architectReasoningEffort === 'high' ? 'selected' : ''}>high</option>
+                                        </select>
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label>重试/超时(s)/MaxTok</label>
+                                        <div class="st-gmdp-triple-grid">
+                                            <input type="number" id="st-gmdp-arch-retry" min="0" max="2" value="${cfg.architectRetryCount}" />
+                                            <input type="number" id="st-gmdp-arch-timeout" min="15" max="180" value="${cfg.architectTimeoutSec}" />
+                                            <input type="number" id="st-gmdp-arch-maxtok" min="1024" max="65536" step="512" value="${cfg.architectMaxTokens}" />
+                                        </div>
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label>战斗开始标记正则（可选）</label>
+                                        <input type="text" id="st-gmdp-combat-start" value="${escapeHtml(cfg.combatStartRegex || '')}" placeholder="留空不检测" />
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label>战斗结束标记正则（可选）</label>
+                                        <input type="text" id="st-gmdp-combat-end" value="${escapeHtml(cfg.combatEndRegex || '')}" placeholder="留空不检测" />
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label>场外讨论变量名（可选）</label>
+                                        <input type="text" id="st-gmdp-ooc-var" value="${escapeHtml(cfg.oocVariableName || '')}" placeholder="留空不检测" />
+                                    </div>
+                                </div>
+                                <div class="st-gmdp-divider"></div>
+                                <div class="st-gmdp-card-title">自填规则：目标字数、标签清洗、上下文读取与输出体检</div>
+                                <div class="st-gmdp-hint">下方所有“输出体检”开关<strong>仅检查导演自己生成的后台笔记，绝不会删改你的聊天正文或用户输入</strong>。拿不准含义可点上方「参数大白话词典」。</div>
+                                <div class="st-gmdp-field-grid-3">
+                                    <div class="st-gmdp-field">
+                                        <label title="希望主正文每章大概多少字；填 0 代表按上下文动态适配">目标最小字数（0=动态）</label>
+                                        <input type="number" id="st-gmdp-min-words" min="0" max="50000" value="${cfg.targetMinWords}" />
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label title="希望主正文每章大概上限多少字；填 0 代表动态适配">目标最大字数（0=动态）</label>
+                                        <input type="number" id="st-gmdp-max-words" min="0" max="50000" value="${cfg.targetMaxWords}" />
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label title="可选：如果你使用的酒馆预设里有字数宏，可填在这里自动读取">自定义字数宏（可选）</label>
+                                        <input type="text" id="st-gmdp-word-macro" value="${escapeHtml(cfg.targetWordMacro || '')}" placeholder="如 {{getvar::len}}" />
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label title="如果主模型正文被包在自定义 XML 标签内（如 <content>...</content>），在这里填标签名；纯文本留空">正文提取 XML 标签（留空=纯文本）</label>
+                                        <input type="text" id="st-gmdp-prose-tag" value="${escapeHtml(cfg.proseTag || '')}" placeholder="如 content 或留空" />
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label title="逗号分隔。发给导演前自动剔除这些思考标签里的内容，省 Token 防干扰">思考隐藏标签列表（自动剔除）</label>
+                                        <input type="text" id="st-gmdp-think-tags" value="${escapeHtml(cfg.thinkingTags || '')}" />
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label title="逗号分隔。发给导演前自动忽略这些非正文块（如状态栏/选项/变量更新）">忽略块标签列表（自动剔除）</label>
+                                        <input type="text" id="st-gmdp-skip-tags" value="${escapeHtml(cfg.skipBlockTags || '')}" />
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label title="全书累计净字数小于该值时视作开篇展现期，提醒导演先立世不急着强行爆发大高潮">开篇展现期字数阈值</label>
+                                        <input type="number" id="st-gmdp-open-chars" min="0" max="200000" step="1000" value="${cfg.openingPhaseMaxChars}" />
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label title="仅用于 Stage B 体检栏提示细纲是否偏短，不会截断输出">细纲理想下限字数</label>
+                                        <input type="number" id="st-gmdp-bp-min" min="100" max="3000" value="${cfg.blueprintIdealMinChars}" />
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label title="仅用于 Stage B 体检栏提示细纲是否偏长，不会截断输出">细纲理想上限字数</label>
+                                        <input type="number" id="st-gmdp-bp-max" min="300" max="6000" value="${cfg.blueprintIdealMaxChars}" />
+                                    </div>
+                                </div>
+                                <div class="st-gmdp-check-group">
+                                    <div class="st-gmdp-check-group-title">① 导演输出体检 <span class="st-gmdp-check-group-sub">（只校验导演笔记，不改你的聊天消息）</span></div>
+                                    <div class="st-gmdp-check-row">
+                                        <label title="你在「提示词预设」里大幅改了标签或标题后，勾这个可以防止校验反复报错"><input type="checkbox" id="st-gmdp-lenient" ${cfg.lenientParsing ? 'checked' : ''} /> 宽松解析模式（自改预设标签防报错）</label>
+                                        <label title="检测导演笔记里是否误写了 HP/MP/SP/EXP/Lv 等游戏面板数值词"><input type="checkbox" id="st-gmdp-chk-panel" ${cfg.blockPanelStats ? 'checked' : ''} /> 禁面板数值词（HP/MP/Lv）</label>
+                                        <label title="检测导演笔记里是否打破第四面墙写出“玩家 / <input> / 回合指令”，不会删改你的输入"><input type="checkbox" id="st-gmdp-chk-offscreen" ${cfg.blockOffscreenWords ? 'checked' : ''} /> 禁打破第四面墙（“玩家”/&lt;input&gt;）</label>
+                                        <label title="提醒导演改用角色本名或 {{user}} 称呼你，不要直接写裸“主角”二字"><input type="checkbox" id="st-gmdp-chk-protag" ${cfg.blockBareProtag ? 'checked' : ''} /> 禁裸写“主角”（改叫本名或 {{user}}）</label>
+                                        <label title="用本地规则统计中文对话比例、感叹号、跑腿词等读感数据给导演参考；英文卡建议关闭"><input type="checkbox" id="st-gmdp-telemetry" ${cfg.enableProseTelemetry ? 'checked' : ''} /> 中文读感遥测（英文卡建议关）</label>
+                                    </div>
+                                </div>
+                                <div class="st-gmdp-check-group">
+                                    <div class="st-gmdp-check-group-title">② 上下文读取与清洗 <span class="st-gmdp-check-group-sub">（决定发给导演参考哪些资料）</span></div>
+                                    <div class="st-gmdp-check-row">
+                                        <label title="读取当前角色卡自带的蓝灯/绿灯世界书条目（含 1 跳递归）"><input type="checkbox" id="st-gmdp-wi" ${cfg.includeCharacterWorldbook ? 'checked' : ''} /> 读角色绑定世界书</label>
+                                        <label title="若安装了 ST-Prompt-Template，只读编译 EJS 动态世界书；没装会自动跳过不报错"><input type="checkbox" id="st-gmdp-ejs" ${cfg.wiRenderEjs !== false ? 'checked' : ''} /> 编译 EJS（无插件自动跳过）</label>
+                                        <label title="自动过滤世界书中标记了 [mvu_update] 的变量更新指令条目，省 Token 防干扰"><input type="checkbox" id="st-gmdp-skip-mvu" ${cfg.skipMvuUpdateEntries !== false ? 'checked' : ''} /> 跳过 [mvu_update] 变量指令</label>
+                                        <label title="把你酒馆里开启的显示/清洗正则跑一遍后再交给导演，避免读到界面装饰代码"><input type="checkbox" id="st-gmdp-regex" ${cfg.applyStRegex !== false ? 'checked' : ''} /> 应用酒馆正则</label>
+                                        <label title="把当前角色卡的人物与世界设定摘要发给导演"><input type="checkbox" id="st-gmdp-card" ${cfg.includeCard ? 'checked' : ''} /> 读角色卡设定</label>
+                                        <label title="把你在酒馆设置的个人角色档案（Persona）发给导演，方便理解你的性格底色防 OOC"><input type="checkbox" id="st-gmdp-persona" ${cfg.includePersona ? 'checked' : ''} /> 读你的 Persona 人设档案</label>
+                                        <label title="如果卡片使用 MVU 状态变量（stat_data），裁剪噪声后发给导演参考当前道具/进度"><input type="checkbox" id="st-gmdp-mvu" ${cfg.includeMvu ? 'checked' : ''} /> 读 stat_data 状态变量</label>
+                                    </div>
+                                </div>
+                                <div class="st-gmdp-check-group">
+                                    <div class="st-gmdp-check-group-title">③ 运行与界面开关</div>
+                                    <div class="st-gmdp-check-row">
+                                        <label title="开启后可实时在顶部提示条和总览里看到生成字数进度"><input type="checkbox" id="st-gmdp-stream" ${cfg.stream ? 'checked' : ''} /> SSE 流式输出</label>
+                                        <label title="避免把第 0 楼的开场白当成第 1 章去复盘打分"><input type="checkbox" id="st-gmdp-skip0" ${cfg.skipFirstMessage ? 'checked' : ''} /> 跳过首楼开场白</label>
+                                        <label title="隐藏右下角悬浮球后，仍可在酒馆扩展菜单或扩展面板里打开工作台"><input type="checkbox" id="st-gmdp-show-orb" ${cfg.showFloatingOrb !== false ? 'checked' : ''} /> 显示右下角悬浮球</label>
+                                    </div>
+                                </div>
+                            </div>
+                        </details>
                     </section>
 
                     <!-- Spoiler -->

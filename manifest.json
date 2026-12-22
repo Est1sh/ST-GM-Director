@@ -1,7 +1,7 @@
 {
     "display_name": "剧作导演引擎 (ST-GM-Director)",
     "author": "Est1sh",
-    "version": "1.0.6",
+    "version": "1.0.7",
     "auto_update": true,
     "description": "面向厌倦机械跑团、追求连载小说级追更体验的 SillyTavern 外置剧作导演引擎。支持定稿后宏观推演与反自夸双轨评分（Stage A）、发包前单章细纲精排（Stage B，原生 generate_interceptor）、低权重读者留言板便签、酒馆预设级可编辑提示词模块、多 API 配置与零侵入 4 档注入。",
     "homePage": "https://github.com/Est1sh/ST-GM-Director",

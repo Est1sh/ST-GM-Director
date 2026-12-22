@@ -601,7 +601,8 @@ async function main() {
         assert.equal(extensionSettings.st_gm_director_public.temperature, 0, 'imported temperature=0 failed');
         assert.equal(extensionSettings.st_gm_director_public.historyTurns, 10, 'NaN historyTurns not sanitized');
         assert.ok(extensionSettings.st_gm_director_public.apiProfiles.every(p => p && typeof p === 'object'), 'null profile leaked');
-        assert.ok(extensionSettings.st_gm_director_public.promptPresets.length >= 4, 'builtin presets lost on null import');
+        assert.equal(extensionSettings.st_gm_director_public.promptPresets.length, 3, '3 builtin presets must be restored on null import');
+        assert.ok(doc.getElementById('st-gmdp-advanced-details') && !doc.getElementById('st-gmdp-advanced-details').hasAttribute('open'), 'advanced settings <details> must start collapsed');
 
         // 7. Close modal via #st-gmdp-close
         doc.getElementById('st-gmdp-close').click();

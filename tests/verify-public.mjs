@@ -35,6 +35,7 @@ import {
     checkPresetContract,
     exportPresetJson,
     importPresetJson,
+    ensurePromptPresetState,
 } from '../src/prompt-presets.js';
 import {
     parseAndValidateDirectorResponse,
@@ -83,7 +84,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.0.6');
+    assert.equal(manifest.version, '1.0.7');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -138,17 +139,25 @@ test('static purity: manifest & namespace & zero private couplings', () => {
 });
 
 // 2. Presets module CRUD, contract check, import/export
-test('prompt presets: builtins pass contract check and round-trip JSON', () => {
+test('prompt presets: 3 full-skeleton builtins pass contract, strict-rule & migration gates', () => {
     const builtins = createBuiltinPresets();
-    assert.equal(builtins.length, 4);
+    assert.equal(builtins.length, 3, 'Must ship exactly 3 full-skeleton presets (lite_universal retired)');
+    assert.deepEqual(builtins.map(p => p.id), ['full_serialized', 'slice_of_life_sweet', 'dark_realism']);
     for (const preset of builtins) {
         const c = checkPresetContract(preset);
         assert.equal(c.stageAOk, true, `Stage A contract failed for ${preset.id}`);
         assert.equal(c.stageBOk, true, `Stage B contract failed for ${preset.id}`);
-        assert.ok(assemblePresetSystemPrompt(preset, 'stageA').length > 200);
-        assert.ok(assemblePresetSystemPrompt(preset, 'stageB').length > 150);
-        assert.ok(assemblePresetSystemPrompt(preset, 'stageA').includes('weight="high"'), `Stage A missing high-weight note rule for ${preset.id}`);
-        assert.ok(assemblePresetSystemPrompt(preset, 'stageB').includes('weight="high"'), `Stage B missing high-weight note rule for ${preset.id}`);
+        const aText = assemblePresetSystemPrompt(preset, 'stageA');
+        const bText = assemblePresetSystemPrompt(preset, 'stageB');
+        assert.ok(aText.length >= 4500, `Stage A preset ${preset.id} unexpectedly thin: ${aText.length}`);
+        assert.ok(bText.length >= 2000, `Stage B preset ${preset.id} unexpectedly thin: ${bText.length}`);
+        assert.ok(aText.includes('weight="high"'), `Stage A missing high-weight note rule for ${preset.id}`);
+        assert.ok(bText.includes('weight="high"'), `Stage B missing high-weight note rule for ${preset.id}`);
+        // Shared strict-parser contract must be present in EVERY built-in preset
+        for (const rule of ['180 字', 'KEEP_EVOLVE', 'FULL_REBUILD', 'Markdown 代码块', '空壳占位词', '核心看点锚定', '社会位格']) {
+            assert.ok(aText.includes(rule), `Stage A preset ${preset.id} missing shared rule: ${rule}`);
+        }
+        assert.ok(bText.includes('Markdown 代码块'), `Stage B preset ${preset.id} missing fence guard`);
 
         const json = exportPresetJson(preset);
         const imported = importPresetJson(json);
@@ -158,13 +167,28 @@ test('prompt presets: builtins pass contract check and round-trip JSON', () => {
         assert.equal(imported.stageB.length, preset.stageB.length);
     }
 
-    // Anti-shrinkage hard gate: full_serialized must keep 100% lossless depth
+    // Schema v1 -> v2 migration drops stale builtin lite_universal & preserves custom clones
+    const legacyState = {
+        activePresetId: 'lite_universal',
+        promptPresets: [
+            { id: 'lite_universal', name: 'old lite', builtin: true, schemaVersion: 1, stageA: [], stageB: [] },
+            { id: 'full_serialized', name: 'old full', builtin: true, schemaVersion: 1, stageA: [], stageB: [] },
+            { id: 'my_custom', name: 'mine', builtin: false, schemaVersion: 1, stageA: [{ id: 'x', content: 'keep' }], stageB: [] },
+        ],
+    };
+    ensurePromptPresetState(legacyState);
+    assert.equal(legacyState.activePresetId, 'full_serialized', 'retired lite_universal must fall back to full_serialized');
+    assert.equal(legacyState.promptPresets.some(p => p.id === 'lite_universal'), false, 'builtin lite_universal stub must be removed');
+    assert.ok(legacyState.promptPresets.some(p => p.id === 'my_custom' && p.name === 'mine'), 'custom user presets must be preserved untouched');
+    assert.ok(legacyState.promptPresets.find(p => p.id === 'full_serialized').stageA.length >= 6, 'builtin full_serialized must upgrade to v2 full skeleton');
+
+    // Anti-shrinkage hard gate: full_serialized keeps lossless core depth
     const full = builtins.find(p => p.id === 'full_serialized');
     const fullA = assemblePresetSystemPrompt(full, 'stageA');
     const fullB = assemblePresetSystemPrompt(full, 'stageB');
     assert.ok(fullA.length >= 14500, `full_serialized Stage A shrunk unexpectedly: ${fullA.length}`);
     assert.ok(fullB.length >= 8000, `full_serialized Stage B shrunk unexpectedly: ${fullB.length}`);
-    for (const key of ['三引擎剪辑律', '非 A→B', '反万物归宗', '表里双解', '正交外部漩涡', '连续两轮', 'reader_feedback_board']) {
+    for (const key of ['三引擎剪辑律', '非 A→B', '反万物归宗', '表里双解', '正交外部漩涡', '连续两轮', 'reader_feedback_board', '核心看点锚定', '社会位格']) {
         assert.ok(fullA.includes(key), `Missing core Stage A concept: ${key}`);
     }
     for (const key of ['接受度曲线', '20/75', '展现', '铺垫', '兑现', '余波', 'reader_feedback_board', '六项不可逆战略大抉择']) {
@@ -262,6 +286,7 @@ test('index.js regression gates: turn-note survival, debounce, AbortController, 
     assert.ok(idx.includes('architectMaxTokens: 8192'), 'default architectMaxTokens must be 8192');
     // v1.0.6 failure details UI & privacy isolation gate
     assert.ok(idx.includes('id="st-gmdp-failure-details"') && idx.includes('stageALastFailureMeta'), 'v1.0.6 failure inspector or meta missing');
+    assert.ok(idx.includes('id="st-gmdp-advanced-details"'), 'v1.0.7 advanced settings must be folded inside <details>');
     const diagBody = idx.slice(idx.indexOf('function buildSanitizedDiagnosticReport'), idx.indexOf('let modalRootEl'));
     assert.equal(diagBody.includes('rawPreview'), false, 'buildSanitizedDiagnosticReport must NEVER include rawPreview');
 });
