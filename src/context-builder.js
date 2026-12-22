@@ -672,6 +672,7 @@ export function computeArchitectContextFingerprint({
     includeMvu = true,
     mvuMaxChars = DEFAULT_MVU_SUMMARY_MAX_CHARS,
     worldbookText = '',
+    extraWorldbookNames = [],
     cardSummary = '',
     personaSummary = '',
     readerFeedbackXml = '',
@@ -704,6 +705,9 @@ export function computeArchitectContextFingerprint({
     const mvuFp = mvuStr ? computeMessageFingerprint(mvuStr) : 'none';
 
     const wbFp = worldbookText ? computeMessageFingerprint(worldbookText) : 'none';
+    const extraWbFp = Array.isArray(extraWorldbookNames) && extraWorldbookNames.length > 0
+        ? computeMessageFingerprint([...extraWorldbookNames].map(s => String(s || '').trim()).filter(Boolean).sort().join('\u0001'))
+        : 'none';
     const cardFp = cardSummary ? computeMessageFingerprint(cardSummary) : 'none';
     const personaFp = personaSummary ? computeMessageFingerprint(personaSummary) : 'none';
     const noteFp = readerFeedbackXml ? computeMessageFingerprint(readerFeedbackXml) : 'none';
@@ -713,7 +717,7 @@ export function computeArchitectContextFingerprint({
         String(activePresetId || '').trim() || 'default',
     ].join(':');
 
-    return computeMessageFingerprint([uFp, prevAsstFp, gmFp, mvuFp, wbFp, cardFp, personaFp, noteFp, metaFp].join('|'));
+    return computeMessageFingerprint([uFp, prevAsstFp, gmFp, mvuFp, wbFp, extraWbFp, cardFp, personaFp, noteFp, metaFp].join('|'));
 }
 
 export async function buildDirectorContextBundle(ctx, {
@@ -770,13 +774,17 @@ export async function buildDirectorContextBundle(ctx, {
         skippedDisabled: 0, skippedMvu: 0, skippedCode: 0,
         ejsCompiledCount: 0, ejsSkippedMutatingCount: 0, ejsFailedCount: 0, totalChars: 0,
     };
-    if (settings.includeCharacterWorldbook !== false) {
+    const includeBoundWb = settings.includeCharacterWorldbook !== false;
+    const extraWbNames = Array.isArray(settings.extraWorldbookNames) ? settings.extraWorldbookNames : [];
+    if (includeBoundWb || extraWbNames.length > 0) {
         const scanText = [cardSummary, personaSummary, history.scanText].filter(Boolean).join('\n');
         worldbookBundle = await loadCharacterWorldbookBundle(ctx, {
             scanText,
             budgetChars: Number(settings.worldInfoBudgetChars ?? DEFAULT_WORLD_INFO_BUDGET_CHARS),
             renderEjs: settings.wiRenderEjs !== false,
             skipMvuUpdateEntries: settings.skipMvuUpdateEntries !== false,
+            includeCharacterBound: includeBoundWb,
+            extraWorldbookNames: extraWbNames,
             loadWorldInfoFn,
             ejsApi,
         });
@@ -878,13 +886,17 @@ export async function buildArchitectContextBundle(ctx, {
         skippedDisabled: 0, skippedMvu: 0, skippedCode: 0,
         ejsCompiledCount: 0, ejsSkippedMutatingCount: 0, ejsFailedCount: 0, totalChars: 0,
     };
-    if (settings.includeCharacterWorldbook !== false) {
+    const includeBoundWb = settings.includeCharacterWorldbook !== false;
+    const extraWbNames = Array.isArray(settings.extraWorldbookNames) ? settings.extraWorldbookNames : [];
+    if (includeBoundWb || extraWbNames.length > 0) {
         const scanText = [cardSummary, personaSummary, history.scanText, userImpulse].filter(Boolean).join('\n');
         worldbookBundle = await loadCharacterWorldbookBundle(ctx, {
             scanText,
             budgetChars: Number(settings.worldInfoBudgetChars ?? DEFAULT_WORLD_INFO_BUDGET_CHARS),
             renderEjs: settings.wiRenderEjs !== false,
             skipMvuUpdateEntries: settings.skipMvuUpdateEntries !== false,
+            includeCharacterBound: includeBoundWb,
+            extraWorldbookNames: extraWbNames,
             loadWorldInfoFn,
             ejsApi,
         });

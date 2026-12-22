@@ -390,44 +390,54 @@ export function selectCharacterWorldbookEntries({
     };
 }
 
-export function resolveBoundCharacterWorldbookNames(ctx, { worldInfoSettings = null } = {}) {
+export function resolveBoundCharacterWorldbookNames(ctx, {
+    worldInfoSettings = null,
+    includeCharacterBound = true,
+    extraWorldbookNames = [],
+} = {}) {
     const names = [];
     const addName = n => {
         const clean = String(n ?? '').trim();
         if (clean && !names.includes(clean)) names.push(clean);
     };
 
-    const rawCid = ctx?.characterId;
-    const charIdx = (rawCid === null || rawCid === undefined || rawCid === '' || typeof rawCid === 'boolean') ? -1 : Number(rawCid);
-    const char = Array.isArray(ctx?.characters) && Number.isInteger(charIdx) && charIdx >= 0
-        ? ctx.characters[charIdx]
-        : null;
-    if (char) {
-        addName(char?.data?.extensions?.world);
+    if (includeCharacterBound !== false) {
+        const rawCid = ctx?.characterId;
+        const charIdx = (rawCid === null || rawCid === undefined || rawCid === '' || typeof rawCid === 'boolean') ? -1 : Number(rawCid);
+        const char = Array.isArray(ctx?.characters) && Number.isInteger(charIdx) && charIdx >= 0
+            ? ctx.characters[charIdx]
+            : null;
+        if (char) {
+            addName(char?.data?.extensions?.world);
 
-        const charLore = worldInfoSettings?.charLore
-            ?? ctx?.extensionSettings?.world_info?.charLore
-            ?? ctx?.worldInfoSettings?.charLore
-            ?? null;
-        if (Array.isArray(charLore) && char.avatar) {
-            const avatarFull = String(char.avatar).trim();
-            const avatarBase = avatarFull.replace(/\.[^.]+$/, '');
-            const charName = String(char.name || '').trim();
-            for (const item of charLore) {
-                const itemName = String(item?.name || '').trim();
-                const matchesChar = itemName && (
-                    itemName === avatarFull
-                    || itemName === avatarBase
-                    || (charName && itemName === charName)
-                );
-                if (matchesChar && Array.isArray(item.extraBooks)) {
-                    for (const b of item.extraBooks) addName(b);
+            const charLore = worldInfoSettings?.charLore
+                ?? ctx?.extensionSettings?.world_info?.charLore
+                ?? ctx?.worldInfoSettings?.charLore
+                ?? null;
+            if (Array.isArray(charLore) && char.avatar) {
+                const avatarFull = String(char.avatar).trim();
+                const avatarBase = avatarFull.replace(/\.[^.]+$/, '');
+                const charName = String(char.name || '').trim();
+                for (const item of charLore) {
+                    const itemName = String(item?.name || '').trim();
+                    const matchesChar = itemName && (
+                        itemName === avatarFull
+                        || itemName === avatarBase
+                        || (charName && itemName === charName)
+                    );
+                    if (matchesChar && Array.isArray(item.extraBooks)) {
+                        for (const b of item.extraBooks) addName(b);
+                    }
                 }
             }
         }
+
+        addName(ctx?.chatMetadata?.world_info);
     }
 
-    addName(ctx?.chatMetadata?.world_info);
+    if (Array.isArray(extraWorldbookNames)) {
+        for (const b of extraWorldbookNames) addName(b);
+    }
     return names;
 }
 
@@ -436,6 +446,8 @@ export async function loadCharacterWorldbookBundle(ctx, {
     budgetChars = DEFAULT_WORLD_INFO_BUDGET_CHARS,
     renderEjs = true,
     skipMvuUpdateEntries = true,
+    includeCharacterBound = true,
+    extraWorldbookNames = [],
     loadWorldInfoFn = null,
     worldInfoSettings = null,
     ejsApi = null,
@@ -452,7 +464,11 @@ export async function loadCharacterWorldbookBundle(ctx, {
         }
     }
 
-    const bookNames = resolveBoundCharacterWorldbookNames(ctx, { worldInfoSettings: resolvedWiSettings });
+    const bookNames = resolveBoundCharacterWorldbookNames(ctx, {
+        worldInfoSettings: resolvedWiSettings,
+        includeCharacterBound,
+        extraWorldbookNames,
+    });
     if (bookNames.length === 0 || typeof loader !== 'function') {
         return {
             bookNames,

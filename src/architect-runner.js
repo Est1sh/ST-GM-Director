@@ -264,6 +264,7 @@ export async function executeChapterArchitectRun({
             includeMvu: cfg.includeMvu !== false,
             mvuMaxChars,
             worldbookText: bundle.worldbookBundle?.text || '',
+            extraWorldbookNames: Array.isArray(cfg.extraWorldbookNames) ? cfg.extraWorldbookNames : [],
             cardSummary: bundle.cardSummary || '',
             personaSummary: bundle.personaSummary || '',
             readerFeedbackXml: bundle.readerFeedbackXml || '',

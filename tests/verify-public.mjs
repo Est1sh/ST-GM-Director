@@ -99,7 +99,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.2.2');
+    assert.equal(manifest.version, '1.3.0');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -1073,6 +1073,74 @@ await (async () => {
     const r5 = await runArchV122({ ctx: makeCtx(), cfg: { ...baseCfg, architectRegenMode: 'reuse' }, type: 'regenerate', callApiFn: fakeApi, loadWorldInfoFn: fakeLoadWb });
     assert.equal(r5.status, 'reused');
     assert.equal(apiCalls, 3);
+    passed++;
+    console.log(`PASS ${testName}`);
+})();
+
+// 9h. v1.3.0 opt-in extra global worldbooks (dedup, disabled/mvu skip, fingerprint invalidation) & 5-dim axiom purity
+await (async () => {
+    const testName = 'v1.3.0 extraWorldbookNames dedup/load & 5-dim universal axiom purity';
+    const { resolveBoundCharacterWorldbookNames, loadCharacterWorldbookBundle } = await import('../src/worldbook-reader.js');
+    const { buildArchitectContextBundle, computeArchitectContextFingerprint } = await import('../src/context-builder.js');
+    const { createBuiltinPresets, assemblePresetSystemPrompt, PRESET_SCHEMA_VERSION: v130Schema } = await import('../src/prompt-presets.js');
+    assert.equal(v130Schema, 4);
+
+    const ctx = {
+        characterId: 0,
+        characters: [{ name: 'TestChar', avatar: 'test.png', data: { extensions: { world: 'BoundBook' } } }],
+        chatMetadata: {},
+        chat: [{ is_user: false, mes: '开场白。' }, { is_user: true, mes: '推门观察' }],
+    };
+    const names = resolveBoundCharacterWorldbookNames(ctx, {
+        extraWorldbookNames: ['GlobalRules', 'BoundBook', '  ', 'GlobalRules'],
+    });
+    assert.deepEqual(names, ['BoundBook', 'GlobalRules']);
+
+    const onlyGlobal = resolveBoundCharacterWorldbookNames(ctx, {
+        includeCharacterBound: false,
+        extraWorldbookNames: ['GlobalRules'],
+    });
+    assert.deepEqual(onlyGlobal, ['GlobalRules']);
+
+    const fakeBooks = {
+        BoundBook: { entries: { 1: { uid: 1, constant: true, comment: '角色书条目', content: '角色世界观设定正文。' } } },
+        GlobalRules: {
+            entries: {
+                1: { uid: 1, constant: true, comment: '通用规则', content: '双向认知隔离与真实关系刻度。' },
+                2: { uid: 2, constant: true, disable: true, comment: '禁用条目', content: '不应进入上下文。' },
+                3: { uid: 3, constant: true, comment: '[mvu_update] 更新规则', content: '不应进入上下文。' },
+            },
+        },
+    };
+    const wbRes = await loadCharacterWorldbookBundle(ctx, {
+        extraWorldbookNames: ['GlobalRules', 'BoundBook'],
+        loadWorldInfoFn: async (n) => fakeBooks[n] || null,
+        renderEjs: false,
+    });
+    assert.deepEqual(wbRes.bookNames, ['BoundBook', 'GlobalRules']);
+    assert.ok(wbRes.text.includes('角色世界观设定正文'));
+    assert.ok(wbRes.text.includes('双向认知隔离与真实关系刻度'));
+    assert.ok(!wbRes.text.includes('不应进入上下文'));
+
+    const archBundle = await buildArchitectContextBundle(ctx, {
+        settings: { includeCharacterWorldbook: true, extraWorldbookNames: ['GlobalRules'], applyStRegex: false, includeCard: false, includePersona: false, includeMvu: false },
+        loadWorldInfoFn: async (n) => fakeBooks[n] || null,
+    });
+    assert.ok(archBundle.worldbookBundle.text.includes('双向认知隔离与真实关系刻度'));
+    const fp1 = computeArchitectContextFingerprint({ chat: ctx.chat, worldbookText: 'a', extraWorldbookNames: [] });
+    const fp2 = computeArchitectContextFingerprint({ chat: ctx.chat, worldbookText: 'a', extraWorldbookNames: ['GlobalRules'] });
+    assert.notEqual(fp1, fp2);
+
+    const leakRe = /吸血鬼|大小姐|银霜灰|刘浩奇|希尔薇娅|心之壁|好感度系统|1\.6真实活人感/;
+    for (const p of createBuiltinPresets()) {
+        const a = assemblePresetSystemPrompt(p, 'stageA');
+        const b = assemblePresetSystemPrompt(p, 'stageB');
+        assert.ok(a.includes('双向认知隔离'), `${p.id} Stage A missing 5-dim axiom`);
+        assert.ok(a.includes('三轨解耦'), `${p.id} Stage A missing 3-track decoupling`);
+        assert.ok(b.includes('单章人物、位格与动态关系五维硬约束'), `${p.id} Stage B missing 5-dim axiom`);
+        assert.ok(!leakRe.test(a) && !leakRe.test(b), `${p.id} contains private/special-case leak`);
+        assert.ok(p.wrappers.blueprintHeader.includes('OOC'), `${p.id} blueprintHeader missing OOC veto`);
+    }
     passed++;
     console.log(`PASS ${testName}`);
 })();

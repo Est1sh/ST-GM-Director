@@ -157,6 +157,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     includeMvu: true,
     mvuSummaryMaxChars: DEFAULT_MVU_SUMMARY_MAX_CHARS,
     includeCharacterWorldbook: true,
+    extraWorldbookNames: [],
     worldInfoBudgetChars: 0,
     targetMinWords: 0,
     targetMaxWords: 0,
@@ -2943,6 +2944,22 @@ function mountFloatingModal() {
                                         <label title="把你在酒馆设置的个人角色档案（Persona）发给导演，方便理解你的性格底色防 OOC"><input type="checkbox" id="st-gmdp-persona" ${cfg.includePersona ? 'checked' : ''} /> 读你的 Persona 人设档案</label>
                                         <label title="如果卡片使用 MVU 状态变量（stat_data），裁剪噪声后发给导演参考当前道具/进度"><input type="checkbox" id="st-gmdp-mvu" ${cfg.includeMvu ? 'checked' : ''} /> 读 stat_data 状态变量</label>
                                     </div>
+                                    <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--gmdp-line, rgba(255,255,255,0.12));">
+                                        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+                                            <span style="font-size:12px;font-weight:600;">额外勾选全局世界书</span>
+                                            <span id="st-gmdp-extra-wb-count" style="font-size:11px;opacity:0.8;">已选 ${(Array.isArray(cfg.extraWorldbookNames) ? cfg.extraWorldbookNames : []).length} 本</span>
+                                        </div>
+                                        <div style="font-size:11px;opacity:0.75;margin-bottom:6px;">默认留空（防误带数 MB 无关大书）；仅勾选需交给 Stage A/B 参考的全局规则书（与角色绑定书自动去重，仍跳过禁用/[mvu_update]/代码条目）。</div>
+                                        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:6px;">
+                                            <input type="text" id="st-gmdp-extra-wb-search" placeholder="搜索世界书名…" style="flex:1;min-width:130px;" />
+                                            <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-extra-wb-pick-active">勾选当前启用全局书</button>
+                                            <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-extra-wb-clear">清空</button>
+                                            <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-extra-wb-refresh">刷新列表</button>
+                                        </div>
+                                        <div id="st-gmdp-extra-wb-list" style="max-height:170px;overflow-y:auto;border:1px solid var(--gmdp-line, rgba(255,255,255,0.16));border-radius:8px;padding:6px 8px;display:flex;flex-direction:column;gap:4px;">
+                                            <span style="font-size:11px;opacity:0.7;">正在读取世界书列表…</span>
+                                        </div>
+                                    </div>
                                 </div>
                                 <div class="st-gmdp-check-group">
                                     <div class="st-gmdp-check-group-title">③ 运行与界面开关</div>
@@ -3196,6 +3213,77 @@ function mountFloatingModal() {
     bindCheck('#st-gmdp-stream', 'stream');
     bindCheck('#st-gmdp-skip0', 'skipFirstMessage');
     bindCheck('#st-gmdp-show-orb', 'showFloatingOrb', v => orbWrapEl?.classList.toggle('is-hidden', !v));
+
+    // Global worldbook opt-in multi-select picker (safe dynamic import for headless tests)
+    const wbListEl = bd.querySelector('#st-gmdp-extra-wb-list');
+    const wbCountEl = bd.querySelector('#st-gmdp-extra-wb-count');
+    const wbSearchEl = bd.querySelector('#st-gmdp-extra-wb-search');
+    let cachedWorldNames = [];
+    let cachedActiveGlobals = [];
+    const getSelectedExtraWbs = () => {
+        const s = getSettings();
+        if (!Array.isArray(s.extraWorldbookNames)) s.extraWorldbookNames = [];
+        return s.extraWorldbookNames;
+    };
+    const renderExtraWbList = () => {
+        if (!wbListEl) return;
+        const selected = new Set(getSelectedExtraWbs());
+        if (wbCountEl) wbCountEl.textContent = `已选 ${selected.size} 本`;
+        const q = String(wbSearchEl?.value || '').trim().toLowerCase();
+        const allNames = [...new Set([...cachedWorldNames, ...selected])].filter(Boolean);
+        const filtered = q ? allNames.filter(n => n.toLowerCase().includes(q)) : allNames;
+        if (filtered.length === 0) {
+            wbListEl.innerHTML = `<span style="font-size:11px;opacity:0.7;">${allNames.length === 0 ? '暂未读取到世界书列表' : '无匹配的世界书'}</span>`;
+            return;
+        }
+        const activeSet = new Set(cachedActiveGlobals);
+        wbListEl.innerHTML = filtered.map(name => {
+            const chk = selected.has(name) ? 'checked' : '';
+            const badge = activeSet.has(name) ? '<span style="font-size:10px;opacity:0.75;margin-left:4px;">[启用中]</span>' : '';
+            return `<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;line-height:1.35;"><input type="checkbox" class="st-gmdp-extra-wb-chk" data-wb-name="${escapeHtml(name)}" ${chk} /><span>${escapeHtml(name)}${badge}</span></label>`;
+        }).join('');
+        wbListEl.querySelectorAll('.st-gmdp-extra-wb-chk').forEach(inp => {
+            inp.addEventListener('change', e => {
+                const name = String(e.target.dataset.wbName || '').trim();
+                if (!name) return;
+                const s = getSettings();
+                const cur = new Set(Array.isArray(s.extraWorldbookNames) ? s.extraWorldbookNames : []);
+                if (e.target.checked) cur.add(name);
+                else cur.delete(name);
+                s.extraWorldbookNames = [...cur];
+                saveSettings();
+                if (wbCountEl) wbCountEl.textContent = `已选 ${s.extraWorldbookNames.length} 本`;
+            });
+        });
+    };
+    const loadExtraWbCatalog = async () => {
+        try {
+            const wiMod = await import('../../../world-info.js');
+            cachedWorldNames = Array.isArray(wiMod?.world_names) ? [...wiMod.world_names].filter(Boolean) : [];
+            cachedActiveGlobals = Array.isArray(wiMod?.selected_world_info) ? [...wiMod.selected_world_info].filter(Boolean) : [];
+        } catch {
+            cachedWorldNames = [];
+            cachedActiveGlobals = [];
+        }
+        renderExtraWbList();
+    };
+    wbSearchEl?.addEventListener('input', () => renderExtraWbList());
+    bd.querySelector('#st-gmdp-extra-wb-refresh')?.addEventListener('click', () => { void loadExtraWbCatalog(); });
+    bd.querySelector('#st-gmdp-extra-wb-pick-active')?.addEventListener('click', async () => {
+        await loadExtraWbCatalog();
+        if (cachedActiveGlobals.length === 0) return;
+        const s = getSettings();
+        s.extraWorldbookNames = [...new Set([...(Array.isArray(s.extraWorldbookNames) ? s.extraWorldbookNames : []), ...cachedActiveGlobals])];
+        saveSettings();
+        renderExtraWbList();
+    });
+    bd.querySelector('#st-gmdp-extra-wb-clear')?.addEventListener('click', () => {
+        const s = getSettings();
+        s.extraWorldbookNames = [];
+        saveSettings();
+        renderExtraWbList();
+    });
+    void loadExtraWbCatalog();
 
     const syncGuardUiState = () => {
         const g = normalizeTransportGuards(getSettings().transportGuards);
@@ -3640,6 +3728,8 @@ function mountFloatingModal() {
                     s.promptPresets = v.filter(p => p && typeof p === 'object' && typeof p.id === 'string' && p.id.trim() && Array.isArray(p.stageA) && Array.isArray(p.stageB));
                 } else if (k === 'transportGuards' && v && typeof v === 'object') {
                     s.transportGuards = normalizeTransportGuards(v);
+                } else if (k === 'extraWorldbookNames') {
+                    s.extraWorldbookNames = Array.isArray(v) ? [...new Set(v.map(x => String(x || '').trim()).filter(Boolean))] : [];
                 } else if (k === 'narrativeMode') {
                     s.narrativeMode = v === 'autopilot' ? 'autopilot' : 'immersive';
                 } else if (k === 'architectRegenMode') {
