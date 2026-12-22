@@ -106,7 +106,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.4.3');
+    assert.equal(manifest.version, '1.4.5');
     assert.equal(APP_VERSION, manifest.version);
     assert.equal(fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim(), manifest.version);
     assert.equal(manifest.auto_update, true);
@@ -279,13 +279,19 @@ test('reader notes: per-chat isolation, low/high weight framing, single-turn con
 });
 
 // 3b. Index.js regression gates (3 bug fixes + sanitized diagnostics + no stale tab name)
-test('index.js regression gates: turn-note survival, debounce, AbortController, diagnostics redaction', () => {
+test('index.js regression gates: turn-note survival, debounce, foreground recovery, AbortController, diagnostics redaction', () => {
     const idx = fs.readFileSync(path.join(ROOT, 'index.js'), 'utf8');
     assert.ok(idx.includes('pendingTurnNoteToConsume && !willAutoRunA'), 'Bug #1 fix missing: MESSAGE_RECEIVED must defer turn note consume when Stage A auto-runs');
     assert.ok(idx.includes('createDebouncedTask('), 'Bug #2 fix missing: debounced note saves');
     assert.ok(idx.includes('draggableAbortControllers'), 'Bug #3 fix missing: AbortController cleanup in makeDraggable');
     assert.ok(idx.includes('buildSanitizedDiagnosticReport'), 'Missing sanitized diagnostic report builder');
     assert.ok(idx.includes('redactSecretString'), 'Missing secret redaction helper');
+    assert.ok(idx.includes("document.addEventListener('visibilitychange'"), 'Stage A must recover when the tab becomes visible');
+    assert.ok(idx.includes("window.addEventListener('pageshow'"), 'Stage A must recover after page restoration');
+    assert.ok(idx.includes('isAutoRewritePendingOrActive'), 'Stage A must wait for automatic rewrite completion');
+    assert.ok(idx.includes('matchingSnapshotExists(ctx, floorIndex)'), 'Stage A recovery must avoid duplicate snapshots');
+    assert.ok(idx.includes('autoDirectorWakeRequested'), 'A rewrite settling during Stage A must schedule one latest-floor retry');
+    assert.ok(idx.includes('autoDirectorLastAttemptSignature'), 'Foreground recovery must not repeatedly retry the same failed request');
     assert.ok(idx.includes("actionLabel: '查看日志与排错'"), 'Failure toast must link to runtime logs');
     assert.ok(idx.includes('发给大纲（Stage A）') && idx.includes('发给细纲（Stage B）'), 'Reader note routing must distinguish outline and chapter blueprint');
     assert.ok(idx.includes("id=\"st-gmdp-update-check-btn\"") && idx.includes('void maybeCheckForUpdate(true)'), 'Public edition must support manual and forced open-time update checks');

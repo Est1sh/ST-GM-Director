@@ -490,7 +490,7 @@ async function main() {
         globalThis.fetch = async (url, init) => {
             if (String(url).includes('raw.githubusercontent.com/Est1sh/ST-GM-Director/main/manifest.json')) {
                 remoteUpdateChecks++;
-                return { ok: true, status: 200, async json() { return { version: '1.4.3' }; } };
+                return { ok: true, status: 200, async json() { return { version: '1.4.4' }; } };
             }
             if (String(url).includes('/status')) {
                 return {
@@ -527,6 +527,9 @@ async function main() {
         assert.ok(globalThis.STGMDirectorPublicAPI, 'STGMDirectorPublicAPI was not mounted (initExtension crashed!)');
         assert.ok(doc.getElementById('st-gmdp-modal-backdrop'), 'modal backdrop missing');
         assert.ok(doc.getElementById('st-gmdp-sticky'), 'sticky note missing');
+        assert.ok(doc.getElementById('st-gmd-pipeline'), 'round status panel missing');
+        assert.ok(doc.getElementById('st-gmd-pipeline-a'), 'Stage A status missing');
+        assert.ok(doc.getElementById('st-gmd-pipeline-b'), 'Stage B status missing');
         assert.ok(doc.getElementById('st-gmdp-orb-wrap'), 'floating orb missing');
         assert.ok(doc.getElementById('st-gmdp-menu-item'), 'extensions menu item missing');
 

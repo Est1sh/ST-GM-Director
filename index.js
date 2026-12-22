@@ -17,6 +17,7 @@ import { edition } from './src/edition.js';
 import { extension_prompt_types, extension_prompt_roles } from '../../../../script.js';
 import {
     APP_VERSION,
+    ensureChatStore,
     SETTINGS_KEY,
     EXTENSION_PROMPT_KEY,
     READER_MAIN_PROMPT_KEY,
@@ -794,6 +795,142 @@ function setArchitectStatus(phase, statusText, extra = {}) {
     renderOverviewAndOrb();
 }
 
+function setPipelineStageStatus(stage, status, target = {}, detail = '') {
+    const ctx = getContext();
+    if (!ctx?.chatMetadata) return;
+    const root = ensureChatStore(ctx.chatMetadata);
+    root.pipelineStatus = root.pipelineStatus && typeof root.pipelineStatus === 'object' ? root.pipelineStatus : {};
+    root.pipelineStatus[stage] = {
+        status,
+        floorIndex: Number.isInteger(target.floorIndex) ? target.floorIndex : null,
+        swipeId: Number.isInteger(target.swipeId) ? target.swipeId : 0,
+        fingerprint: String(target.fingerprint || ''),
+        detail: String(detail || '').slice(0, 240),
+        updatedAt: Date.now(),
+    };
+    void saveChatMeta();
+    renderReaderNoteViews();
+}
+
+function renderPipelineStatus() {
+    if (!stickyEl) return;
+    const ctx = getContext();
+    const cfg = getSettings();
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+    const root = ctx?.chatMetadata?.[SETTINGS_KEY] || {};
+    const runs = root.pipelineStatus || {};
+    const latestAssistant = findLatestAssistantFloor(chat);
+    let latestUser = null;
+    for (let index = chat.length - 1; index >= 0; index--) {
+        const message = chat[index];
+        if (!message || message.is_system || !message.is_user) continue;
+        const rawText = String(message.mes ?? '').trim();
+        if (rawText) latestUser = { floorIndex: index, rawText, fingerprint: computeMessageFingerprint(rawText) };
+        break;
+    }
+    const snapshot = latestAssistant >= 0
+        ? listSnapshots(ctx?.chatMetadata).find(item =>
+            item.floorIndex === latestAssistant
+            && item.swipeId === normalizeSwipeId(chat[latestAssistant])
+            && (!item.messageFingerprint || item.messageFingerprint === computeMessageFingerprint(chat[latestAssistant]?.mes)))
+        : null;
+    const priorSnapshot = latestAssistant >= 0
+        ? resolveActiveSnapshot({
+            chat,
+            chatMetadata: ctx?.chatMetadata || null,
+            beforeFloorIndex: latestAssistant,
+            matchEditedMessages: cfg.matchEditedSnapshots === true,
+        })
+        : null;
+    const directorDue = latestAssistant >= 0 && shouldRunDirectorUpdate({
+        chat,
+        previousSnapshot: priorSnapshot,
+        targetFloor: latestAssistant,
+        interval: cfg.directorUpdateInterval,
+        skipFirstMessage: cfg.skipFirstMessage,
+    });
+    const blueprint = latestUser ? resolveBlueprintForUserMessage(ctx?.chatMetadata, latestUser) : null;
+    const aRun = runs.stageA;
+    const bRun = runs.stageB;
+    const aMatches = Boolean(aRun && latestAssistant >= 0
+        && aRun.floorIndex === latestAssistant
+        && aRun.swipeId === normalizeSwipeId(chat[latestAssistant])
+        && (!aRun.fingerprint || aRun.fingerprint === computeMessageFingerprint(chat[latestAssistant]?.mes)));
+    const bMatches = Boolean(bRun && latestUser
+        && bRun.floorIndex === latestUser.floorIndex
+        && bRun.fingerprint === latestUser.fingerprint);
+    const describe = (kind, record, matches, artifact, floorIndex) => {
+        if (matches && record.status === 'running') return { label: '生成中', icon: '…', tone: 'running', detail: record.detail || '正在处理本轮内容。' };
+        if (matches && record.status === 'failed') return { label: '失败，未同步', icon: '!', tone: 'failed', detail: record.detail || '本轮生成失败；面板里仍可能保留上一轮内容。' };
+        if (matches && record.status === 'skipped') return { label: '已跳过直出', icon: '·', tone: 'idle', detail: record.detail || '已按直出流程继续正文。' };
+        if (artifact) return { label: `已就绪 · #${floorIndex}楼`, icon: '✓', tone: 'ready', detail: `${kind}已保存并可供本轮使用。` };
+        const previous = kind === '总编笔记' ? listSnapshots(ctx?.chatMetadata)[0] : listBlueprints(ctx?.chatMetadata)[0];
+        if (previous) return {
+            label: `未同步 · 仍显示 #${kind === '总编笔记' ? previous.floorIndex : previous.userFloorIndex}楼`,
+            icon: '!',
+            tone: 'failed',
+            detail: `当前轮没有对应的${kind}，面板里的旧内容不会自动代表本轮。${matches && record?.detail ? ` 最近状态：${record.detail}` : ''}`,
+        };
+        return { label: '本轮尚无记录', icon: '·', tone: 'idle', detail: `当前轮还没有保存${kind}。` };
+    };
+    const a = aMatches && ['running', 'failed', 'skipped'].includes(aRun.status)
+        ? describe('总编笔记', aRun, true, snapshot, latestAssistant)
+        : snapshot
+            ? describe('总编笔记', aRun, aMatches, snapshot, latestAssistant)
+        : !directorDue
+            ? {
+                label: `按间隔沿用${priorSnapshot ? ` · #${priorSnapshot.floorIndex}楼` : '旧笔记'}`,
+                icon: '↻',
+                tone: 'idle',
+                detail: `尚未达到每 ${normalizeDirectorUpdateInterval(cfg.directorUpdateInterval)} 个定稿回合更新一次的间隔，沿用最近一份总编笔记属于正常状态。`,
+            }
+            : !cfg.enabled || !cfg.autoRunAfterTurn
+                ? { label: '到期，等待自动更新开启或手动重推', icon: '·', tone: 'idle', detail: '本轮已达到更新间隔；自动更新未开启时不会报警。' }
+                : aMatches
+                    ? describe('总编笔记', aRun, aMatches, null, latestAssistant)
+                    : {
+                        label: '到期未同步',
+                        icon: '!',
+                        tone: 'failed',
+                        detail: '本轮已达到总编笔记更新间隔，但没有找到本轮保存记录；可能自动更新尚未完成或请求失败。',
+                    };
+    const assistantAfterUser = Boolean(latestUser && latestAssistant > latestUser.floorIndex);
+    const b = bMatches && ['running', 'failed', 'skipped'].includes(bRun.status)
+        ? describe('单章细纲', bRun, true, blueprint, latestUser?.floorIndex)
+        : blueprint
+            ? describe('单章细纲', bRun, bMatches, blueprint, latestUser?.floorIndex)
+        : !cfg.chapterArchitectEnabled || !assistantAfterUser
+            ? { label: cfg.chapterArchitectEnabled ? '等待本轮生成' : '功能未启用', icon: '·', tone: 'idle', detail: '细纲会在本轮正文生成前整理；此时尚不算生成失败。' }
+            : bMatches
+                ? describe('单章细纲', bRun, bMatches, null, latestUser?.floorIndex)
+                : {
+                    label: '本轮未同步',
+                    icon: '!',
+                    tone: 'failed',
+                    detail: '本轮正文已经生成，但没有找到对应的细纲记录；请检查是否跳过或查看日志。',
+                };
+    const hasIssue = a.tone === 'failed' || b.tone === 'failed';
+    for (const [id, name, state] of [
+        ['st-gmd-pipeline-a', '总编笔记', a],
+        ['st-gmd-pipeline-b', '本轮细纲', b],
+    ]) {
+        const el = stickyEl.querySelector(`#${id}`);
+        if (!el) continue;
+        el.className = `st-gmd-pipeline-state is-${state.tone}`;
+        el.innerHTML = `<span class="st-gmd-pipeline-mark" aria-hidden="true">${state.icon}</span><span><strong>${name}</strong><small>${escapeHtml(state.label)}</small></span>`;
+        el.title = state.detail;
+    }
+    const detail = stickyEl.querySelector('#st-gmd-pipeline-detail');
+    if (detail) {
+        detail.textContent = `${hasIssue ? '有内容未同步。' : '本轮状态：'}总编笔记：${a.label}。${a.detail} 单章细纲：${b.label}。${b.detail}`;
+        detail.classList.toggle('is-warning', hasIssue);
+    }
+    const summary = stickyEl.querySelector('#st-gmd-pipeline-summary');
+    const issueCount = Number(a.tone === 'failed') + Number(b.tone === 'failed');
+    if (summary) summary.innerHTML = `${issueCount ? `<b class="st-gmd-pipeline-alert">${'!'.repeat(issueCount)}</b>` : ''}<span>本轮生成状态</span><i class="fa-solid fa-chevron-down"></i>`;
+    stickyEl.querySelector('#st-gmd-pipeline')?.classList.toggle('has-issue', hasIssue);
+}
+
 function abortChapterArchitect() {
     if (architectAbort) {
         architectAbort.abort();
@@ -850,6 +987,17 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
     const isCurrent = () => architectAbort === ctrl && generationCycleSeq === cycleAtStart
         && getContext()?.chatId === chatAtStart;
     const skipAction = () => { if (architectAbort === ctrl) ctrl.abort(); };
+    let statusUserTurn = findTurnUserMessageBefore(ctx.chat, ctx.chat?.length, {
+        applyStRegex: cfg.applyStRegex !== false,
+        settings: cfg,
+    });
+    if (!statusUserTurn) {
+        const lastAssistant = findLatestAssistantFloor(ctx.chat);
+        if (lastAssistant >= 0) statusUserTurn = findTurnUserMessageBefore(ctx.chat, lastAssistant, {
+            applyStRegex: cfg.applyStRegex !== false,
+            settings: cfg,
+        });
+    }
 
     const readerB = buildReaderNoteXmlForTarget('stageB');
 
@@ -870,6 +1018,11 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
             expandMacrosFn: text => expandLiveMacros(text, getContext()),
             onPreparing: ({ userTurn }) => {
                 if (!isCurrent()) return;
+                statusUserTurn = userTurn;
+                setPipelineStageStatus('stageB', 'running', {
+                    floorIndex: userTurn.floorIndex,
+                    fingerprint: userTurn.fingerprint,
+                }, '正在为本轮整理单章细纲。');
                 setArchitectStatus('running', '读取细纲上下文');
                 showTopToast('running', `正在准备细纲 · #${userTurn.floorIndex}楼`, '读取聊天与世界书', {
                     actionLabel: '跳过直出', onAction: skipAction,
@@ -916,6 +1069,10 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
             },
             onSaved: async (saved, res, bundle) => {
                 if (!isCurrent()) return;
+                setPipelineStageStatus('stageB', 'ready', {
+                    floorIndex: saved.userFloorIndex,
+                    fingerprint: saved.userFingerprint,
+                }, '本轮单章细纲已保存并同步。');
                 selectedBlueprintKey = saved.key;
                 approvedBlueprint = saved;
                 void saveChatMeta();
@@ -938,6 +1095,12 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
             },
             onSkipped: (notice, reason, failMeta = null) => {
                 if (!isCurrent()) return;
+                if (statusUserTurn) {
+                    setPipelineStageStatus('stageB', reason === 'aborted' ? 'skipped' : 'failed', {
+                        floorIndex: statusUserTurn.floorIndex,
+                        fingerprint: statusUserTurn.fingerprint,
+                    }, notice);
+                }
                 approvedBlueprint = null;
                 runtimeLog.add({
                     stage: 'B',
@@ -1064,6 +1227,11 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
     const targetMsg = targetFloor >= 0 ? chat[targetFloor] : null;
     const targetSwipeId = targetMsg ? normalizeSwipeId(targetMsg) : 0;
     const targetFingerprint = targetMsg ? computeMessageFingerprint(targetMsg.mes) : '';
+    setPipelineStageStatus('stageA', 'running', {
+        floorIndex: targetFloor,
+        swipeId: targetSwipeId,
+        fingerprint: targetFingerprint,
+    }, '正在生成当前楼的总编笔记。');
 
     const staleTarget = () => {
         if (runningAbort !== ctrl || ctrl.signal.aborted || getContext()?.chatId !== targetChatId) return true;
@@ -1184,6 +1352,11 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
             source: effectiveMode === 'genesis' ? 'genesis' : 'auto',
             manualEdited: false,
         });
+        setPipelineStageStatus('stageA', 'ready', {
+            floorIndex: saved.floorIndex,
+            swipeId: saved.swipeId,
+            fingerprint: saved.messageFingerprint,
+        }, '总编笔记已保存并同步。');
 
         const consumedA = consumeTurnNoteToken(readerAToken, endCtx, cfg);
         const pendingToken = pendingTurnNoteToConsume === pendingAtStart ? pendingAtStart : null;
@@ -1220,7 +1393,14 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
         if (staleTarget()) return null;
         if (pendingTurnNoteToConsume === pendingAtStart) pendingTurnNoteToConsume = null;
         const msg = err?.message || String(err);
-        if (msg.includes('已取消')) { setStatus('idle', '已取消'); hideTopToast(); return null; }
+        if (msg.includes('已取消')) {
+            setPipelineStageStatus('stageA', 'skipped', {
+                floorIndex: targetFloor,
+                swipeId: targetSwipeId,
+                fingerprint: targetFingerprint,
+            }, '本轮总编笔记已取消，旧笔记仍保留。');
+            setStatus('idle', '已取消'); hideTopToast(); return null;
+        }
         const failureInfo = {
             at: new Date().toISOString(),
             model: profile.model || '',
@@ -1231,6 +1411,11 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
             rawPreview: String(err?.rawPreview || ''),
         };
         runtimeState.lastFailure = failureInfo;
+        setPipelineStageStatus('stageA', 'failed', {
+            floorIndex: targetFloor,
+            swipeId: targetSwipeId,
+            fingerprint: targetFingerprint,
+        }, `本轮总编笔记生成失败：${String(msg).slice(0, 180)}`);
         runtimeLog.add({
             stage: 'A', level: 'error', event: 'error', model: profile.model || '',
             finishReason: failureInfo.finishReason,
@@ -1633,6 +1818,7 @@ function renderReaderNoteViews(force = false) {
         stickyEl.classList.toggle('is-hidden', !cfg.stickyOpen);
     };
     syncSticky();
+    renderPipelineStatus();
     clampFloatingEl(stickyEl);
 
     if (!modalRootEl) return;
@@ -4144,6 +4330,14 @@ function mountStickyNote() {
         </div>
         <div class="st-gmdp-sticky-body">
             <div class="st-gmdp-lowweight-ribbon" id="st-gmdp-sticky-ribbon">读者模式：反馈不满、后续期待、角色建议或前文问题；作者会参考并按剧情决定怎么处理。</div>
+            <details class="st-gmd-pipeline" id="st-gmd-pipeline">
+                <summary id="st-gmd-pipeline-summary"><span>本轮生成状态</span><i class="fa-solid fa-chevron-down"></i></summary>
+                <div class="st-gmd-pipeline-grid">
+                    <div class="st-gmd-pipeline-state is-idle" id="st-gmd-pipeline-a"></div>
+                    <div class="st-gmd-pipeline-state is-idle" id="st-gmd-pipeline-b"></div>
+                </div>
+                <div class="st-gmd-pipeline-detail" id="st-gmd-pipeline-detail"></div>
+            </details>
             <div class="st-gmdp-card-head">
                 ${toggleButton('sticky-enable', '本聊便签', 'note-sticky')}
                 <div class="st-gmdp-segmented">
@@ -4308,6 +4502,103 @@ function shouldRunScheduledDirector(cfg, chat, chatMetadata, targetFloor) {
     return shouldRunDirectorUpdate({ chat, previousSnapshot: previous, targetFloor, interval, skipFirstMessage: cfg.skipFirstMessage });
 }
 
+let autoDirectorPending = false;
+let autoDirectorTimer = null;
+let autoDirectorPromise = null;
+let autoDirectorWakeRequested = false;
+let autoDirectorLastAttemptSignature = '';
+
+function isAutoRewriteActive() {
+    try {
+        return Boolean(edition.isAutoRewritePendingOrActive?.());
+    } catch {
+        return false;
+    }
+}
+
+function matchingSnapshotExists(ctx, floorIndex) {
+    const message = ctx?.chat?.[floorIndex];
+    if (!message) return false;
+    const swipeId = normalizeSwipeId(message);
+    const fingerprint = computeMessageFingerprint(message.mes);
+    return listSnapshots(ctx.chatMetadata).some(snapshot =>
+        snapshot.stale !== true
+        && snapshot.floorIndex === floorIndex
+        && snapshot.swipeId === swipeId
+        && (!snapshot.messageFingerprint || snapshot.messageFingerprint === fingerprint));
+}
+
+function queueAutoDirectorRun({ delayMs = 900, recoverLatest = false, rewriteSettled = false } = {}) {
+    const cfg = getSettings();
+    if (!cfg.enabled || !cfg.autoRunAfterTurn) return;
+    if (recoverLatest) autoDirectorPending = true;
+    if (!autoDirectorPending || typeof document === 'undefined') return;
+    if (autoDirectorPromise) {
+        if (rewriteSettled) autoDirectorWakeRequested = true;
+        return;
+    }
+    if (document.hidden) {
+        clearTimeout(autoDirectorTimer);
+        autoDirectorTimer = null;
+        return;
+    }
+    clearTimeout(autoDirectorTimer);
+    autoDirectorTimer = setTimeout(() => {
+        autoDirectorTimer = null;
+        void flushAutoDirectorRun();
+    }, Math.max(0, delayMs));
+}
+
+async function flushAutoDirectorRun() {
+    if (!autoDirectorPending || autoDirectorPromise || document.hidden) return;
+    const cfg = getSettings();
+    if (!cfg.enabled || !cfg.autoRunAfterTurn) {
+        autoDirectorPending = false;
+        return;
+    }
+    if (isAutoRewriteActive()) return;
+
+    const ctx = getContext();
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+    const floorIndex = findLatestAssistantFloor(chat);
+    const message = chat[floorIndex];
+    if (!ctx || floorIndex < 0 || !message || String(message.mes || '').trim() === '...') return;
+    if (!shouldRunScheduledDirector(cfg, chat, ctx.chatMetadata || null, floorIndex)) {
+        autoDirectorPending = false;
+        return;
+    }
+    if (matchingSnapshotExists(ctx, floorIndex)) {
+        autoDirectorPending = false;
+        return;
+    }
+
+    const runningStatus = ctx.chatMetadata?.[SETTINGS_KEY]?.pipelineStatus?.stageA;
+    const swipeId = normalizeSwipeId(message);
+    const fingerprint = computeMessageFingerprint(message.mes);
+    const signature = `${ctx.chatId || ''}:${floorIndex}:${swipeId}:${fingerprint}`;
+    if (signature === autoDirectorLastAttemptSignature) {
+        autoDirectorPending = false;
+        return;
+    }
+    if (runningStatus?.status === 'running'
+        && runningStatus.floorIndex === floorIndex
+        && runningStatus.swipeId === swipeId
+        && runningStatus.fingerprint === fingerprint) return;
+
+    autoDirectorLastAttemptSignature = signature;
+    autoDirectorPromise = Promise.resolve(runDirector({ mode: 'auto', floorIndex }));
+    try {
+        const result = await autoDirectorPromise;
+        autoDirectorPending = false;
+    } finally {
+        autoDirectorPromise = null;
+        if (autoDirectorWakeRequested) {
+            autoDirectorWakeRequested = false;
+            queueAutoDirectorRun({ delayMs: 250, recoverLatest: true });
+        }
+    }
+}
+
 function initExtension() {
     if (installed) return;
     const ctx = getContext();
@@ -4332,9 +4623,16 @@ function initExtension() {
             }
         }
         if (!willAutoRunA) return;
-        void runDirector({ mode: 'auto', floorIndex: validFloor >= 0 ? validFloor : null });
+        autoDirectorPending = true;
+        queueAutoDirectorRun();
     });
-    edition.installHooks?.({ ctx, runDirector, getSettings });
+    edition.installHooks?.({ ctx, scheduleAutoDirector: () => queueAutoDirectorRun({ delayMs: 0, recoverLatest: true, rewriteSettled: true }), getSettings });
+    const recoverAutoDirector = () => queueAutoDirectorRun({ delayMs: 0, recoverLatest: true });
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) recoverAutoDirector();
+    });
+    window.addEventListener('pageshow', recoverAutoDirector);
+    window.addEventListener('focus', recoverAutoDirector);
 
     on(events.GENERATION_STARTED, (type, _options, dryRun) => {
         if (dryRun) return;
