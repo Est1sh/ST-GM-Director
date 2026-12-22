@@ -603,6 +603,23 @@ async function main() {
         assert.ok(extensionSettings.st_gm_director_public.apiProfiles.every(p => p && typeof p === 'object'), 'null profile leaked');
         assert.equal(extensionSettings.st_gm_director_public.promptPresets.length, 3, '3 builtin presets must be restored on null import');
         assert.ok(doc.getElementById('st-gmdp-advanced-details') && !doc.getElementById('st-gmdp-advanced-details').hasAttribute('open'), 'advanced settings <details> must start collapsed');
+        assert.ok(doc.getElementById('st-gmdp-transport-details') && !doc.getElementById('st-gmdp-transport-details').hasAttribute('open'), 'transport guards <details> must start collapsed');
+        assert.equal(doc.getElementById('st-gmdp-tg-jb').checked, false, 'jbEnabled must default OFF');
+        assert.equal(doc.getElementById('st-gmdp-tg-esc-mode').value, 'off', 'escapeMode must default off');
+        assert.equal(doc.getElementById('st-gmdp-tg-trunc-mode').value, 'off', 'antiTruncMode must default off');
+
+        // 6b. Always-visible runtime log button & floating log drawer
+        const openLogsBtn = doc.getElementById('st-gmdp-open-logs');
+        const logWin = doc.getElementById('st-gmdp-log-win');
+        assert.ok(openLogsBtn && logWin, 'permanent log button and floating log window must exist');
+        assert.equal(logWin.classList.contains('is-hidden'), true, 'log window starts hidden');
+        openLogsBtn.click();
+        assert.equal(logWin.classList.contains('is-hidden'), false, 'clicking 日志 button must open log window');
+        doc.getElementById('st-gmdp-log-erronly').checked = true;
+        doc.getElementById('st-gmdp-log-erronly').dispatchEvent({ type: 'change', bubbles: true, target: doc.getElementById('st-gmdp-log-erronly') });
+        doc.getElementById('st-gmdp-log-clear').click();
+        doc.getElementById('st-gmdp-log-close').click();
+        assert.equal(logWin.classList.contains('is-hidden'), true, 'closing log window must hide it');
 
         // 7. Close modal via #st-gmdp-close
         doc.getElementById('st-gmdp-close').click();

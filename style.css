@@ -1317,4 +1317,123 @@
         right: 12px;
         bottom: calc(74px + env(safe-area-inset-bottom));
     }
+    #st-gmdp-log-win {
+        left: 8px !important;
+        right: 8px !important;
+        top: auto !important;
+        bottom: calc(14px + env(safe-area-inset-bottom)) !important;
+        width: auto !important;
+        max-height: 70dvh;
+    }
+}
+
+/* Always-accessible floating runtime log window */
+.st-gmdp-log-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    margin-left: 3px;
+    border-radius: 999px;
+    background: var(--gmdp-err);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+}
+#st-gmdp-log-win {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    width: min(560px, calc(100vw - 24px));
+    max-height: min(72vh, 620px);
+    z-index: 98500;
+    display: flex;
+    flex-direction: column;
+    border-radius: 14px;
+    border: 1px solid var(--gmdp-line-strong);
+    background: var(--gmdp-bg-surface);
+    color: var(--gmdp-ink);
+    box-shadow: var(--gmdp-shadow);
+    overflow: hidden;
+}
+#st-gmdp-log-win.is-hidden { display: none; }
+.st-gmdp-log-win-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 12px;
+    background: var(--gmdp-bg-elev);
+    border-bottom: 1px solid var(--gmdp-line);
+    cursor: grab;
+    user-select: none;
+}
+.st-gmdp-log-win-head:active { cursor: grabbing; }
+.st-gmdp-log-win-title { font-size: 12.5px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; }
+.st-gmdp-log-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--gmdp-line);
+    background: var(--gmdp-bg-surface);
+}
+.st-gmdp-log-meta {
+    padding: 5px 12px;
+    font-size: 11px;
+    color: var(--gmdp-ink-dim);
+    border-bottom: 1px solid var(--gmdp-line);
+}
+.st-gmdp-log-list {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.st-gmdp-log-empty {
+    padding: 20px 12px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--gmdp-ink-dim);
+}
+.st-gmdp-log-item {
+    border: 1px solid var(--gmdp-line);
+    border-left: 3px solid var(--gmdp-accent);
+    border-radius: 9px;
+    padding: 7px 10px;
+    background: var(--gmdp-bg-elev);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11.5px;
+    line-height: 1.45;
+}
+.st-gmdp-log-item.is-ok { border-left-color: var(--gmdp-ok); }
+.st-gmdp-log-item.is-warn { border-left-color: var(--gmdp-warn); }
+.st-gmdp-log-item.is-error { border-left-color: var(--gmdp-err); background: rgba(235, 92, 92, 0.08); }
+.st-gmdp-log-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.st-gmdp-log-lvl { font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: var(--gmdp-bg-surface); border: 1px solid var(--gmdp-line); }
+.st-gmdp-log-time { font-size: 11px; color: var(--gmdp-ink-dim); }
+.st-gmdp-log-msg { color: var(--gmdp-ink); word-break: break-word; }
+.st-gmdp-log-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.st-gmdp-log-issues { font-size: 11px; color: var(--gmdp-err); word-break: break-word; }
+.st-gmdp-log-raw summary { cursor: pointer; font-size: 11px; color: var(--gmdp-ink-dim); }
+.st-gmdp-log-raw pre {
+    margin: 6px 0 0;
+    padding: 8px;
+    max-height: 180px;
+    overflow: auto;
+    border-radius: 7px;
+    background: var(--gmdp-bg-surface);
+    border: 1px solid var(--gmdp-line);
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 11px;
 }

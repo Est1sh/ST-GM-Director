@@ -84,7 +84,13 @@ import {
     fetchDirectorModels,
     testDirectorConnection,
     normalizeBaseUrl,
+    listActiveTransportGuardTags,
 } from './src/director-api.js';
+import {
+    DEFAULT_TRANSPORT_GUARDS,
+    normalizeTransportGuards,
+} from './src/transport-guards.js';
+import { createRuntimeLogStore } from './src/runtime-log.js';
 import {
     executeChapterArchitectRun,
     shouldTriggerArchitectInSettingsReady,
@@ -177,6 +183,9 @@ const DEFAULT_SETTINGS = Object.freeze({
     // Modular prompt presets
     promptPresets: [],
     activePresetId: 'full_serialized',
+
+    // Optional transport guards ported from 双马尾 v5.6.3 (all default OFF)
+    transportGuards: { ...DEFAULT_TRANSPORT_GUARDS },
 });
 
 const VERDICT_LABELS = {
@@ -389,6 +398,8 @@ function buildSanitizedDiagnosticReport(ctx = getContext(), cfg = getSettings())
             toStageB: Boolean(cfg.readerNoteToStageB),
             toMain: Boolean(cfg.readerNoteToMain),
         },
+        transportGuards: normalizeTransportGuards(cfg.transportGuards),
+        recentLogSummary: runtimeLog.summarizeRecent({ limit: 15 }),
         runtime: {
             chatSnapshotCount: snaps.length,
             chatBlueprintCount: bps.length,
@@ -417,9 +428,13 @@ function buildSanitizedDiagnosticReport(ctx = getContext(), cfg = getSettings())
 let modalRootEl = null;
 let orbWrapEl = null;
 let stickyEl = null;
+let logWinEl = null;
+let logWinOpen = false;
+let logErrorsOnly = false;
 let toastEl = null;
 let toastHideTimer = null;
 let toastActionHandler = null;
+const runtimeLog = createRuntimeLogStore({ maxEntries: 60 });
 
 function getSettings() {
     const ctx = getContext();
@@ -439,6 +454,7 @@ function getSettings() {
         cfg.apiProfiles = [createDefaultApiProfile()];
         cfg.activeProfileId = cfg.apiProfiles[0].id;
     }
+    cfg.transportGuards = normalizeTransportGuards(cfg.transportGuards);
     ensurePromptPresetState(cfg);
     return cfg;
 }
@@ -779,6 +795,11 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
             getLiveChatId: () => getContext()?.chatId ?? null,
             expandMacrosFn: text => expandLiveMacros(text, getContext()),
             onStart: ({ model, userTurn }) => {
+                runtimeLog.add({
+                    stage: 'B', level: 'info', event: 'start', model,
+                    summary: `开始精排单章细纲 (#${userTurn.floorIndex}楼 · ${source})`,
+                    transportTags: listActiveTransportGuardTags(cfg.transportGuards),
+                });
                 setArchitectStatus('running', `精排中 (#${userTurn.floorIndex}楼)`, {
                     lastError: '', lastBypassReason: '', lastTriggerSource: source, streamProgress: '',
                 });
@@ -801,6 +822,10 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
             },
             onRetry: ({ attempt, maxRetries, delayMs, reason }) => {
                 if (architectAbort !== ctrl) return;
+                runtimeLog.add({
+                    stage: 'B', level: 'warn', event: 'retry',
+                    summary: `细纲重试 ${attempt}/${maxRetries}（${Math.round(delayMs / 1000)}s 后）：${reason}`,
+                });
                 setArchitectStatus('retry', `重试 ${attempt}/${maxRetries}`, { lastError: reason });
                 showTopToast('retry', `单章细纲重试 (${attempt}/${maxRetries})`, `${Math.round(delayMs / 1000)}s 后重试`, {
                     actionLabel: '跳过直出', onAction: skipAction,
@@ -810,6 +835,14 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
                 if (cycleAtStart > 0 && architectSuppressedCycleSeq === cycleAtStart) architectSuppressedCycleSeq = 0;
                 selectedBlueprintKey = saved.key;
                 await saveChatMeta();
+                runtimeLog.add({
+                    stage: 'B', level: 'ok', event: 'success', model: saved.model || '',
+                    latencyMs: res.latencyMs, attempts: res.attempts || 1,
+                    rawChars: saved.blueprintText.length,
+                    reasoningChars: String(saved.reasoningText || '').length,
+                    summary: `单章细纲已就绪 (${saved.blueprintText.length}字 · #${saved.userFloorIndex}楼)`,
+                    transportTags: listActiveTransportGuardTags(cfg.transportGuards),
+                });
                 // Immediately refresh extension prompt so both Chat Completion AND Text Completion receive the new blueprint this turn
                 applyExtensionPrompt(null, type || activeGenType || '');
                 setArchitectStatus('ready', `就绪 · ${saved.blueprintText.length}字 · ${(res.latencyMs / 1000).toFixed(1)}s`, {
@@ -819,8 +852,21 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
                 showTopToast('ready', `单章细纲已就绪 · ${saved.blueprintText.length} 字`, `耗时 ${(res.latencyMs / 1000).toFixed(1)}s · 即将生成正文`, { autoHideMs: 3600 });
                 if (spoilerUnlocked) renderSpoilerArea();
             },
-            onSkipped: (notice, reason) => {
+            onSkipped: (notice, reason, failMeta = null) => {
                 if (cycleAtStart > 0) architectSuppressedCycleSeq = cycleAtStart;
+                runtimeLog.add({
+                    stage: 'B',
+                    level: reason === 'aborted' || reason === 'unconfigured' ? 'warn' : 'error',
+                    event: reason === 'aborted' ? 'skip' : 'error',
+                    model: failMeta?.model || '',
+                    finishReason: failMeta?.finishReason || '',
+                    rawChars: failMeta?.rawChars ?? null,
+                    reasoningChars: failMeta?.reasoningChars ?? null,
+                    issues: failMeta?.issues || [],
+                    rawPreview: failMeta?.rawPreview || '',
+                    summary: `${reason || 'skipped'}：${notice}`,
+                    transportTags: listActiveTransportGuardTags(cfg.transportGuards),
+                });
                 applyExtensionPrompt(null, type || activeGenType || '');
                 setArchitectStatus('skipped', reason === 'aborted' ? '已跳过' : '自动跳过', {
                     lastError: reason === 'aborted' ? '' : notice, lastBypassReason: reason || 'skipped', lastTriggerSource: source, streamProgress: '',
@@ -830,10 +876,14 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
         });
         if (result?.status === 'bypassed') {
             if (cycleAtStart > 0) architectSuppressedCycleSeq = cycleAtStart;
+            if (result.reason && result.reason !== 'disabled') {
+                runtimeLog.add({ stage: 'B', level: 'info', event: 'skip', summary: `已旁路单章细纲 (${result.reason})` });
+            }
             applyExtensionPrompt(null, type || activeGenType || '');
             setArchitectStatus('bypassed', `已旁路 (${result.reason})`, { lastBypassReason: result.reason, lastTriggerSource: source, streamProgress: '' });
         } else if (result?.status === 'reused' && result.blueprint) {
             selectedBlueprintKey = result.blueprint.key;
+            runtimeLog.add({ stage: 'B', level: 'ok', event: 'skip', summary: `复用未变细纲 (${result.blueprint.blueprintText.length}字)` });
             applyExtensionPrompt(null, type || activeGenType || '');
             setArchitectStatus('ready', `复用 · ${result.blueprint.blueprintText.length}字`, { lastTriggerSource: `${source}:reused` });
         }
@@ -938,7 +988,14 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
             timeoutSec: cfg.timeoutSec,
             stream: cfg.stream,
             autoRetryCount: cfg.autoRetryCount,
+            transportGuards: cfg.transportGuards || {},
         };
+
+        runtimeLog.add({
+            stage: 'A', level: 'info', event: 'start', model: profile.model || '',
+            summary: `开始 Stage A 宏观推演（${effectiveMode} · ${floorTag}）`,
+            transportTags: listActiveTransportGuardTags(cfg.transportGuards),
+        });
 
         const res = await callDirectorWithRetry(apiCfg, messages, {
             validateAndParse: (content, reasoning, meta) => parseAndValidateDirectorResponse(content, {
@@ -960,6 +1017,10 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
             },
             onRetry: ({ attempt, maxRetries, delayMs, reason }) => {
                 if (runningAbort !== ctrl) return;
+                runtimeLog.add({
+                    stage: 'A', level: 'warn', event: 'retry', model: profile.model || '',
+                    summary: `Stage A 重试 ${attempt}/${maxRetries}（${Math.round(delayMs / 1000)}s 后）：${reason}`,
+                });
                 setStatus('retry', `重试 ${attempt}/${maxRetries}`, { error: reason });
                 showTopToast('retry', `剧作导演自动重试 (${attempt}/${maxRetries})`, `${Math.round(delayMs / 1000)}s 后重试`);
             },
@@ -1002,6 +1063,14 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
 
         const verdictLabel = VERDICT_LABELS[saved.verdict] || saved.verdict;
         const scoreLabel = saved.appealScore != null ? `${saved.appealScore}/10` : '未评';
+        runtimeLog.add({
+            stage: 'A', level: 'ok', event: 'success', model: profile.model || '',
+            latencyMs: res.latencyMs, attempts: res.attempts || 1,
+            rawChars: String(res.rawContent || '').length,
+            reasoningChars: String(res.rawReasoning || '').length,
+            summary: `推演完成 · ${scoreLabel} · ${verdictLabel} (#${saved.floorIndex}楼)`,
+            transportTags: listActiveTransportGuardTags(cfg.transportGuards),
+        });
         setStatus('ready', `${scoreLabel} · ${verdictLabel}`);
         showTopToast('ready', `导演笔记已就绪 · 评分 ${scoreLabel}（${verdictLabel}）`, `#${saved.floorIndex}楼 · ${(res.latencyMs / 1000).toFixed(1)}s`, { autoHideMs: 5200 });
         if (spoilerUnlocked) renderSpoilerArea();
@@ -1021,6 +1090,16 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
             rawPreview: String(err?.rawPreview || ''),
         };
         runtimeState.lastFailure = failureInfo;
+        runtimeLog.add({
+            stage: 'A', level: 'error', event: 'error', model: profile.model || '',
+            finishReason: failureInfo.finishReason,
+            rawChars: failureInfo.rawChars,
+            reasoningChars: failureInfo.reasoningChars,
+            issues: failureInfo.issues,
+            rawPreview: failureInfo.rawPreview,
+            summary: msg,
+            transportTags: listActiveTransportGuardTags(cfg.transportGuards),
+        });
         console.warn('[ST-GM-Director] Run failed:', {
             message: msg,
             finishReason: failureInfo.finishReason,
@@ -1057,6 +1136,10 @@ function applyThemeClass() {
     if (stickyEl) {
         stickyEl.classList.toggle('st-gmdp-theme-light', isLight);
         stickyEl.classList.toggle('st-gmdp-theme-dark', !isLight);
+    }
+    if (logWinEl) {
+        logWinEl.classList.toggle('st-gmdp-theme-light', isLight);
+        logWinEl.classList.toggle('st-gmdp-theme-dark', !isLight);
     }
 }
 
@@ -1777,6 +1860,132 @@ function toggleStickyNote(forceOpen = null) {
     renderReaderNoteViews();
 }
 
+function updateLogBadge() {
+    const errCount = runtimeLog.countErrors();
+    const badge = document.getElementById('st-gmdp-log-badge');
+    if (badge) {
+        badge.textContent = errCount > 0 ? String(errCount) : '';
+        badge.style.display = errCount > 0 ? 'inline-flex' : 'none';
+    }
+}
+
+function renderLogWindow() {
+    updateLogBadge();
+    if (!logWinEl) return;
+    logWinEl.classList.toggle('is-hidden', !logWinOpen);
+    if (!logWinOpen) return;
+    const body = logWinEl.querySelector('#st-gmdp-log-list');
+    const meta = logWinEl.querySelector('#st-gmdp-log-meta');
+    const items = runtimeLog.list({ errorsOnly: logErrorsOnly });
+    const allCount = runtimeLog.list().length;
+    const errCount = runtimeLog.countErrors();
+    if (meta) meta.textContent = `共 ${allCount} 条 · 错误 ${errCount} 条（纯内存保留最近 60 条，不进存档）`;
+    if (!body) return;
+    if (items.length === 0) {
+        body.innerHTML = `<div class="st-gmdp-log-empty">${logErrorsOnly ? '暂无错误或重试日志。' : '暂无运行日志。点击「开局预推」或聊天定稿后会自动记录 Stage A / Stage B 全流程。'}</div>`;
+        return;
+    }
+    body.innerHTML = items.map(e => {
+        const metaParts = [
+            e.at.slice(11, 19),
+            `Stage ${escapeHtml(e.stage)}`,
+            escapeHtml(e.event),
+            e.model ? escapeHtml(e.model) : '',
+            e.latencyMs !== null ? `${(e.latencyMs / 1000).toFixed(1)}s` : '',
+            e.finishReason ? `finish=${escapeHtml(e.finishReason)}` : '',
+            e.rawChars !== null ? `out=${e.rawChars}c` : '',
+            e.reasoningChars !== null ? `think=${e.reasoningChars}c` : '',
+        ].filter(Boolean).join(' · ');
+        const tagHtml = e.transportTags?.length
+            ? `<div class="st-gmdp-log-tags">${e.transportTags.map(t => `<span class="st-gmdp-pill">${escapeHtml(t)}</span>`).join('')}</div>`
+            : '';
+        const issueHtml = e.issues?.length
+            ? `<div class="st-gmdp-log-issues">${e.issues.map((it, i) => `${i + 1}. ${escapeHtml(it)}`).join('<br>')}</div>`
+            : '';
+        const rawHtml = e.rawPreview
+            ? `<details class="st-gmdp-log-raw"><summary>展开原始响应预览（最多 2400 字，仅本地排查）</summary><pre>${escapeHtml(e.rawPreview)}</pre></details>`
+            : '';
+        return `<div class="st-gmdp-log-item is-${escapeHtml(e.level)}">
+            <div class="st-gmdp-log-head"><span class="st-gmdp-log-lvl">${escapeHtml(e.level.toUpperCase())}</span><span class="st-gmdp-log-time">${metaParts}</span></div>
+            <div class="st-gmdp-log-msg">${escapeHtml(e.summary)}</div>
+            ${tagHtml}${issueHtml}${rawHtml}
+        </div>`;
+    }).join('');
+}
+
+function mountLogWindow() {
+    document.getElementById('st-gmdp-log-win')?.remove();
+    const el = document.createElement('div');
+    el.id = 'st-gmdp-log-win';
+    el.className = 'is-hidden';
+    el.innerHTML = `
+        <div class="st-gmdp-log-win-head" id="st-gmdp-log-drag">
+            <span class="st-gmdp-log-win-title"><i class="fa-solid fa-terminal"></i> 运行日志（Stage A + B）</span>
+            <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-log-close" title="关闭">×</button>
+        </div>
+        <div class="st-gmdp-log-toolbar">
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;cursor:pointer;"><input type="checkbox" id="st-gmdp-log-erronly" ${logErrorsOnly ? 'checked' : ''} /> 仅看错误/重试</label>
+            <div class="st-gmdp-btn-row">
+                <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-log-copy-safe">复制脱敏日志</button>
+                <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-log-copy-full">复制完整日志</button>
+                <button type="button" class="st-gmdp-btn st-gmdp-btn-sm st-gmdp-btn-danger" id="st-gmdp-log-clear">清空</button>
+            </div>
+        </div>
+        <div class="st-gmdp-log-meta" id="st-gmdp-log-meta"></div>
+        <div class="st-gmdp-log-list" id="st-gmdp-log-list"></div>
+    `;
+    document.body.appendChild(el);
+    logWinEl = el;
+
+    el.querySelector('#st-gmdp-log-close')?.addEventListener('click', () => toggleLogWindow(false));
+    el.querySelector('#st-gmdp-log-erronly')?.addEventListener('change', e => { logErrorsOnly = e.target.checked; renderLogWindow(); });
+    el.querySelector('#st-gmdp-log-clear')?.addEventListener('click', () => { runtimeLog.clear(); renderLogWindow(); });
+    const copyText = async (txt, title, sub) => {
+        try {
+            if (navigator?.clipboard?.writeText) await navigator.clipboard.writeText(txt);
+            else {
+                const ta = document.createElement('textarea');
+                ta.value = txt; document.body.appendChild(ta); ta.select();
+                document.execCommand?.('copy'); ta.remove();
+            }
+            showTopToast('ready', title, sub, { autoHideMs: 3200 });
+        } catch {
+            showTopToast('error', '复制失败', '请手动选中日志内容复制', { autoHideMs: 3200 });
+        }
+    };
+    el.querySelector('#st-gmdp-log-copy-safe')?.addEventListener('click', () => void copyText(runtimeLog.formatSanitizedText(), '已复制脱敏日志', '已剥离 API Key 与 rawPreview'));
+    el.querySelector('#st-gmdp-log-copy-full')?.addEventListener('click', () => void copyText(runtimeLog.formatFullLocalText(), '已复制完整日志（本地排查）', '包含 rawPreview，发群前请自查'));
+
+    // Drag support for desktop
+    const head = el.querySelector('#st-gmdp-log-drag');
+    let dragState = null;
+    head?.addEventListener('pointerdown', e => {
+        if (e.target.closest('button')) return;
+        const rect = el.getBoundingClientRect();
+        dragState = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+        head.setPointerCapture?.(e.pointerId);
+    });
+    head?.addEventListener('pointermove', e => {
+        if (!dragState) return;
+        el.style.left = `${Math.max(8, Math.min(window.innerWidth - 160, e.clientX - dragState.dx))}px`;
+        el.style.top = `${Math.max(8, Math.min(window.innerHeight - 100, e.clientY - dragState.dy))}px`;
+        el.style.right = 'auto';
+        el.style.bottom = 'auto';
+    });
+    head?.addEventListener('pointerup', () => { dragState = null; });
+    head?.addEventListener('pointercancel', () => { dragState = null; });
+
+    runtimeLog.subscribe(() => renderLogWindow());
+    applyThemeClass();
+}
+
+function toggleLogWindow(forceOpen = null) {
+    logWinOpen = forceOpen === null ? !logWinOpen : Boolean(forceOpen);
+    if (!logWinEl) mountLogWindow();
+    applyThemeClass();
+    renderLogWindow();
+}
+
 function buildApiProfileOptions(cfg, selectedId) {
     return (cfg.apiProfiles || []).map(p => (
         `<option value="${escapeHtml(p.id)}" ${p.id === selectedId ? 'selected' : ''}>${escapeHtml(p.name)}（${escapeHtml(p.model || '未填模型')}）</option>`
@@ -1823,6 +2032,7 @@ function mountFloatingModal() {
                     </div>
                 </div>
                 <div class="st-gmdp-top-actions">
+                    <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-open-logs" title="打开常驻运行日志小窗（Stage A + B）"><i class="fa-solid fa-terminal"></i> 日志<span id="st-gmdp-log-badge" class="st-gmdp-log-badge" style="display:none;"></span></button>
                     <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-open-sticky" title="弹出角落读者便利贴"><i class="fa-regular fa-note-sticky"></i> 便签小窗</button>
                     <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-theme-toggle" title="切换暗色/纸感亮色"><i class="fa-solid fa-circle-half-stroke"></i></button>
                     <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-close" title="关闭并自动上锁">×</button>
@@ -1853,7 +2063,7 @@ function mountFloatingModal() {
                             <div class="st-gmdp-step-grid">
                                 <div class="st-gmdp-step-card" data-onb-step="1">
                                     <span class="st-gmdp-step-num">① 填写 API 与模型</span>
-                                    <span class="st-gmdp-step-desc">任意 OpenAI 兼容接口都可以，建议默认保持 reasoning_effort = off。</span>
+                                    <span class="st-gmdp-step-desc">任意 OpenAI 兼容接口都可以，默认 reasoning_effort = medium（不支持时切 off）。</span>
                                     <button type="button" class="st-gmdp-btn st-gmdp-btn-sm st-gmdp-btn-primary" id="st-gmdp-onb-step1">去填写接口</button>
                                 </div>
                                 <div class="st-gmdp-step-card" data-onb-step="2">
@@ -1890,6 +2100,7 @@ function mountFloatingModal() {
                                 <button type="button" class="st-gmdp-btn st-gmdp-btn-primary" id="st-gmdp-run-auto"><i class="fa-solid fa-play"></i> 重推当前楼</button>
                                 <button type="button" class="st-gmdp-btn" id="st-gmdp-run-rebuild"><i class="fa-solid fa-rotate"></i> 强制推倒重构</button>
                                 <button type="button" class="st-gmdp-btn" id="st-gmdp-run-genesis"><i class="fa-solid fa-seedling"></i> 开局预推</button>
+                                <button type="button" class="st-gmdp-btn" id="st-gmdp-err-open-logs"><i class="fa-solid fa-terminal"></i> 运行日志</button>
                                 <button type="button" class="st-gmdp-btn" id="st-gmdp-export-chat"><i class="fa-solid fa-download"></i> 导出本聊快照</button>
                                 <button type="button" class="st-gmdp-btn st-gmdp-btn-danger" id="st-gmdp-clear-chat"><i class="fa-regular fa-trash-can"></i> 清空本聊</button>
                             </div>
@@ -2244,11 +2455,11 @@ function mountFloatingModal() {
                                     </select>
                                 </div>
                                 <div class="st-gmdp-field">
-                                    <label>reasoning_effort（非支持模型请选 off）</label>
+                                    <label>reasoning_effort（默认 medium，不支持请选 off）</label>
                                     <select id="st-gmdp-effort">
-                                        <option value="off" ${prof.reasoningEffort === 'off' ? 'selected' : ''}>off（标准兼容推荐）</option>
+                                        <option value="off" ${prof.reasoningEffort === 'off' ? 'selected' : ''}>off（旧中转兼容）</option>
                                         <option value="low" ${prof.reasoningEffort === 'low' ? 'selected' : ''}>low</option>
-                                        <option value="medium" ${prof.reasoningEffort === 'medium' ? 'selected' : ''}>medium</option>
+                                        <option value="medium" ${prof.reasoningEffort === 'medium' ? 'selected' : ''}>medium（推荐默认）</option>
                                         <option value="high" ${prof.reasoningEffort === 'high' ? 'selected' : ''}>high</option>
                                     </select>
                                 </div>
@@ -2474,6 +2685,68 @@ function mountFloatingModal() {
                                         <label title="隐藏右下角悬浮球后，仍可在酒馆扩展菜单或扩展面板里打开工作台"><input type="checkbox" id="st-gmdp-show-orb" ${cfg.showFloatingOrb !== false ? 'checked' : ''} /> 显示右下角悬浮球</label>
                                     </div>
                                 </div>
+                                <div class="st-gmdp-divider"></div>
+                                <details id="st-gmdp-transport-details">
+                                    <summary style="cursor:pointer;font-weight:600;font-size:12.5px;padding:2px 0;">传输防护与兼容（双马尾 v5.6.3 原味机制 · 默认全关）</summary>
+                                    <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px;">
+                                        <div class="st-gmdp-warn-note">仅作用于本插件自己的 Stage A / Stage B 外置请求，绝不修改任何磁盘预设、世界书或酒馆主聊天请求。默认全关（字节零改动）；开启后若遇旧中转报 HTTP 400 请逐项关闭。</div>
+                                        <div class="st-gmdp-check-row">
+                                            <label><input type="checkbox" id="st-gmdp-tg-jb" ${cfg.transportGuards?.jbEnabled ? 'checked' : ''} /> 1. 破限锚点与冲突头清洗</label>
+                                            <label><input type="checkbox" id="st-gmdp-tg-jb-cp" ${cfg.transportGuards?.jbInjectCheckpoint !== false ? 'checked' : ''} /> 附带结构化推演锚点</label>
+                                            <label><input type="checkbox" id="st-gmdp-tg-route-clean" ${cfg.transportGuards?.antiRouteClean ? 'checked' : ''} /> 3a. 防路由文本清洗</label>
+                                            <label><input type="checkbox" id="st-gmdp-tg-route-tool" ${cfg.transportGuards?.streamToolAntiRoute ? 'checked' : ''} /> 3b. 流式防路由工具回合</label>
+                                        </div>
+                                        <div class="st-gmdp-field-grid-3">
+                                            <div class="st-gmdp-field">
+                                                <label>2. 动态区输入转义</label>
+                                                <select id="st-gmdp-tg-esc-mode">
+                                                    <option value="off" ${(cfg.transportGuards?.escapeMode || 'off') === 'off' ? 'selected' : ''}>off（关闭）</option>
+                                                    <option value="b64" ${cfg.transportGuards?.escapeMode === 'b64' ? 'selected' : ''}>B64 短分句（推荐）</option>
+                                                    <option value="unicode" ${cfg.transportGuards?.escapeMode === 'unicode' ? 'selected' : ''}>Unicode 码点转义</option>
+                                                </select>
+                                            </div>
+                                            <div class="st-gmdp-field">
+                                                <label>转义强度</label>
+                                                <select id="st-gmdp-tg-esc-str">
+                                                    <option value="medium" ${(cfg.transportGuards?.escapeStrength || 'medium') === 'medium' ? 'selected' : ''}>medium（敏感词句）</option>
+                                                    <option value="high" ${cfg.transportGuards?.escapeStrength === 'high' ? 'selected' : ''}>high（全动态句）</option>
+                                                    <option value="extreme" ${cfg.transportGuards?.escapeStrength === 'extreme' ? 'selected' : ''}>extreme（超短切块）</option>
+                                                </select>
+                                            </div>
+                                            <div class="st-gmdp-field">
+                                                <label>4. 防截断工具/外壳</label>
+                                                <select id="st-gmdp-tg-trunc-mode">
+                                                    <option value="off" ${(cfg.transportGuards?.antiTruncMode || 'off') === 'off' ? 'selected' : ''}>off（关闭）</option>
+                                                    <option value="curtain" ${cfg.transportGuards?.antiTruncMode === 'curtain' ? 'selected' : ''}>curtain 纯文本分幕（全兼容）</option>
+                                                    <option value="json_shell" ${cfg.transportGuards?.antiTruncMode === 'json_shell' ? 'selected' : ''}>json_shell 多态分段壳</option>
+                                                    <option value="tool_transport" ${cfg.transportGuards?.antiTruncMode === 'tool_transport' ? 'selected' : ''}>tool_transport 合成工具交付</option>
+                                                </select>
+                                            </div>
+                                            <div class="st-gmdp-field">
+                                                <label>防截断分段强度</label>
+                                                <select id="st-gmdp-tg-trunc-str">
+                                                    <option value="low" ${cfg.transportGuards?.antiTruncStrength === 'low' ? 'selected' : ''}>low（3 幕/段）</option>
+                                                    <option value="medium" ${(cfg.transportGuards?.antiTruncStrength || 'medium') === 'medium' ? 'selected' : ''}>medium（6 幕/段）</option>
+                                                    <option value="high" ${cfg.transportGuards?.antiTruncStrength === 'high' ? 'selected' : ''}>high（10 幕/段）</option>
+                                                </select>
+                                            </div>
+                                            <div class="st-gmdp-field">
+                                                <label>尾注防截断增强（校验前自动剥离）</label>
+                                                <select id="st-gmdp-tg-trunc-ps">
+                                                    <option value="off" ${(cfg.transportGuards?.antiTruncPostscript || 'off') === 'off' ? 'selected' : ''}>off（关闭）</option>
+                                                    <option value="standard" ${cfg.transportGuards?.antiTruncPostscript === 'standard' ? 'selected' : ''}>standard 客观摘要尾注</option>
+                                                    <option value="boost_words" ${cfg.transportGuards?.antiTruncPostscript === 'boost_words' ? 'selected' : ''}>boost_words 公会铭文尾注</option>
+                                                </select>
+                                            </div>
+                                            <div class="st-gmdp-field" style="justify-content:flex-end;">
+                                                <div class="st-gmdp-check-row">
+                                                    <label><input type="checkbox" id="st-gmdp-tg-force-tool" ${cfg.transportGuards?.antiTruncForceToolCall ? 'checked' : ''} /> 强制调用工具</label>
+                                                    <label><input type="checkbox" id="st-gmdp-tg-outer-cover" ${cfg.transportGuards?.antiTruncOuterCover ? 'checked' : ''} /> 观察者外层掩护</label>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </details>
                             </div>
                         </details>
                     </section>
@@ -2544,6 +2817,8 @@ function mountFloatingModal() {
         const s = getSettings(); s.activePresetId = e.target.value; selectedModuleId = ''; saveSettings(); renderPresetsPane();
     });
     bd.querySelector('#st-gmdp-close')?.addEventListener('click', closeModal);
+    bd.querySelector('#st-gmdp-open-logs')?.addEventListener('click', () => toggleLogWindow());
+    bd.querySelector('#st-gmdp-err-open-logs')?.addEventListener('click', () => toggleLogWindow(true));
     bd.querySelector('#st-gmdp-open-sticky')?.addEventListener('click', () => toggleStickyNote());
     bd.querySelector('#st-gmdp-pop-sticky')?.addEventListener('click', () => toggleStickyNote(true));
     bd.querySelector('#st-gmdp-theme-toggle')?.addEventListener('click', () => {
@@ -2578,6 +2853,32 @@ function mountFloatingModal() {
     bindCheck('#st-gmdp-stream', 'stream');
     bindCheck('#st-gmdp-skip0', 'skipFirstMessage');
     bindCheck('#st-gmdp-show-orb', 'showFloatingOrb', v => orbWrapEl?.classList.toggle('is-hidden', !v));
+
+    const bindGuardCheck = (sel, key) => {
+        bd.querySelector(sel)?.addEventListener('change', e => {
+            const s = getSettings();
+            s.transportGuards = normalizeTransportGuards({ ...(s.transportGuards || {}), [key]: e.target.checked });
+            saveSettings();
+        });
+    };
+    const bindGuardVal = (sel, key) => {
+        bd.querySelector(sel)?.addEventListener('change', e => {
+            const s = getSettings();
+            s.transportGuards = normalizeTransportGuards({ ...(s.transportGuards || {}), [key]: e.target.value });
+            saveSettings();
+        });
+    };
+    bindGuardCheck('#st-gmdp-tg-jb', 'jbEnabled');
+    bindGuardCheck('#st-gmdp-tg-jb-cp', 'jbInjectCheckpoint');
+    bindGuardCheck('#st-gmdp-tg-route-clean', 'antiRouteClean');
+    bindGuardCheck('#st-gmdp-tg-route-tool', 'streamToolAntiRoute');
+    bindGuardCheck('#st-gmdp-tg-force-tool', 'antiTruncForceToolCall');
+    bindGuardCheck('#st-gmdp-tg-outer-cover', 'antiTruncOuterCover');
+    bindGuardVal('#st-gmdp-tg-esc-mode', 'escapeMode');
+    bindGuardVal('#st-gmdp-tg-esc-str', 'escapeStrength');
+    bindGuardVal('#st-gmdp-tg-trunc-mode', 'antiTruncMode');
+    bindGuardVal('#st-gmdp-tg-trunc-str', 'antiTruncStrength');
+    bindGuardVal('#st-gmdp-tg-trunc-ps', 'antiTruncPostscript');
 
     bindVal('#st-gmdp-pos', 'injectPosition', String, () => applyExtensionPrompt(null));
     bindVal('#st-gmdp-depth', 'injectDepth', v => Math.max(0, Math.min(20, Math.floor(Number(v) || 0))), () => applyExtensionPrompt(null));
@@ -2925,6 +3226,8 @@ function mountFloatingModal() {
                         .map(p => ({ ...createDefaultApiProfile(p), apiKey: p.apiKey || oldKeys.get(p.id) || '' }));
                 } else if (k === 'promptPresets' && Array.isArray(v)) {
                     s.promptPresets = v.filter(p => p && typeof p === 'object' && typeof p.id === 'string' && p.id.trim() && Array.isArray(p.stageA) && Array.isArray(p.stageB));
+                } else if (k === 'transportGuards' && v && typeof v === 'object') {
+                    s.transportGuards = normalizeTransportGuards(v);
                 } else if (k === 'temperature') {
                     s.temperature = parseFinite(v, DEFAULT_SETTINGS.temperature, 0, 2);
                 } else if (k === 'maxTokens') {
@@ -3267,6 +3570,7 @@ function initExtension() {
     mountDrawerStub();
     mountFloatingModal();
     mountStickyNote();
+    mountLogWindow();
     mountFloatingOrb();
     mountExtensionsMenuItem();
     syncTimelineAndPrompt();
@@ -3276,6 +3580,8 @@ function initExtension() {
         openModal,
         closeModal,
         toggleStickyNote,
+        toggleLogWindow,
+        getRuntimeLogs: (opts = {}) => runtimeLog.list(opts),
         runDirector,
         syncTimelineAndPrompt,
         injectPresetSlotIntoPayload,

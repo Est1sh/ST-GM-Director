@@ -8,6 +8,12 @@
  * - Supports SSE streaming capturing both `reasoning_content` and `content`.
  */
 
+import {
+    applyTransportGuardsToRequest,
+    unwrapTransportResponse,
+    listActiveTransportGuardTags,
+} from './transport-guards.js';
+
 const ST_GENERATE_URL = '/api/backends/chat-completions/generate';
 const ST_STATUS_URL = '/api/backends/chat-completions/status';
 
@@ -80,7 +86,7 @@ export function createDefaultApiProfile(overrides = {}) {
         transport: overrides.transport === 'direct' ? 'direct' : 'proxy', // proxy | direct
         reasoningEffort: ['off', 'low', 'medium', 'high'].includes(overrides.reasoningEffort)
             ? overrides.reasoningEffort
-            : 'off',
+            : 'medium',
         extraHeadersJson: String(overrides.extraHeadersJson || ''),
         extraBodyJson: String(overrides.extraBodyJson || ''),
     };
@@ -95,13 +101,13 @@ export function resolveApiProfile(settings = {}, profileId = '') {
             apiUrl: settings.apiUrl || '',
             apiKey: settings.apiKey || '',
             model: settings.model || '',
-            reasoningEffort: settings.reasoningEffort || 'off',
+            reasoningEffort: settings.reasoningEffort || 'medium',
         })];
     const targetId = String(profileId || settings.activeProfileId || 'default');
     return profiles.find(p => p && p.id === targetId) || profiles[0];
 }
 
-export function buildDirectorRequestBody(config, messages) {
+export function buildDirectorRequestBody(config, messages, extraTransportPayload = null) {
     const baseUrl = normalizeBaseUrl(config.apiUrl);
     if (!baseUrl) {
         throw new DirectorApiError('请先填写 API Base URL', { retryable: false });
@@ -115,7 +121,10 @@ export function buildDirectorRequestBody(config, messages) {
     const extraHeaders = parseOptionalJsonObject(config.extraHeadersJson, '自定义请求头');
     const effort = String(config.reasoningEffort || 'off').trim().toLowerCase();
     const useEffort = ['low', 'medium', 'high'].includes(effort);
-    const bodyExtras = { ...extraBody };
+    const transportExtras = (extraTransportPayload && typeof extraTransportPayload === 'object')
+        ? extraTransportPayload
+        : {};
+    const bodyExtras = { ...extraBody, ...transportExtras };
     if (useEffort && bodyExtras.reasoning_effort === undefined) {
         bodyExtras.reasoning_effort = effort;
     }
@@ -180,6 +189,10 @@ export function extractContentAndReasoningFromJson(data) {
         } else if (typeof choice.text === 'string') {
             content = choice.text;
         }
+        if (!content.trim() && Array.isArray(choice.message?.tool_calls) && choice.message.tool_calls.length > 0) {
+            const args = choice.message.tool_calls[0]?.function?.arguments;
+            if (typeof args === 'string' && args.trim()) content = args;
+        }
         if (typeof choice.message?.reasoning_content === 'string') {
             reasoning = choice.message.reasoning_content;
         } else if (typeof choice.message?.reasoning === 'string') {
@@ -226,8 +239,10 @@ export function parseSseLine(line) {
                 : typeof msgObj?.reasoning === 'string'
                     ? msgObj.reasoning
                     : '';
+    const toolCallChunk = (typeof delta?.tool_calls?.[0]?.function?.arguments === 'string' ? delta.tool_calls[0].function.arguments : '')
+        || (typeof msgObj?.tool_calls?.[0]?.function?.arguments === 'string' ? msgObj.tool_calls[0].function.arguments : '');
     const finishReason = typeof json?.choices?.[0]?.finish_reason === 'string' ? json.choices[0].finish_reason : '';
-    return { done: false, contentChunk, reasoningChunk, finishReason };
+    return { done: false, contentChunk, reasoningChunk, toolCallChunk, finishReason };
 }
 
 export async function readSseDirectorStream(resp, { onProgress = null } = {}) {
@@ -240,6 +255,7 @@ export async function readSseDirectorStream(resp, { onProgress = null } = {}) {
     let buf = '';
     let content = '';
     let reasoning = '';
+    let toolArgs = '';
     let finishReason = '';
     let finished = false;
 
@@ -248,10 +264,11 @@ export async function readSseDirectorStream(resp, { onProgress = null } = {}) {
         if (!parsed || parsed.done) return;
         if (parsed.reasoningChunk) reasoning += parsed.reasoningChunk;
         if (parsed.contentChunk) content += parsed.contentChunk;
+        if (parsed.toolCallChunk) toolArgs += parsed.toolCallChunk;
         if (parsed.finishReason) finishReason = parsed.finishReason;
-        if ((parsed.reasoningChunk || parsed.contentChunk) && typeof onProgress === 'function') {
+        if ((parsed.reasoningChunk || parsed.contentChunk || parsed.toolCallChunk) && typeof onProgress === 'function') {
             try {
-                onProgress({ contentChars: content.length, reasoningChars: reasoning.length });
+                onProgress({ contentChars: content.length + toolArgs.length, reasoningChars: reasoning.length });
             } catch {
                 // Ignore progress errors
             }
@@ -276,7 +293,8 @@ export async function readSseDirectorStream(resp, { onProgress = null } = {}) {
         if (!finished) reader.cancel().catch(() => {});
     }
 
-    return { content: content.trim(), reasoning: reasoning.trim(), finishReason };
+    const finalContent = content.trim() ? content.trim() : toolArgs.trim();
+    return { content: finalContent, reasoning: reasoning.trim(), finishReason };
 }
 
 export async function fetchDirectorModels({
@@ -371,7 +389,12 @@ export async function testDirectorConnection(config, { getRequestHeaders = null,
 }
 
 async function singleGenerateCall(config, messages, { signal, getRequestHeaders, onProgress, fetchImpl = fetch } = {}) {
-    const built = buildDirectorRequestBody(config, messages);
+    const guarded = applyTransportGuardsToRequest({
+        messages,
+        guards: config?.transportGuards || {},
+        seedKey: `${config?.model || ''}:${messages?.length || 0}`,
+    });
+    const built = buildDirectorRequestBody(config, guarded.messages, guarded.payloadExtras);
     const timeoutSec = Math.max(15, Math.min(600, Number(config.timeoutSec) || 120));
     const ctrl = new AbortController();
     let timedOut = false;
@@ -402,11 +425,15 @@ async function singleGenerateCall(config, messages, { signal, getRequestHeaders,
         if (!resp.ok) {
             const txt = await resp.text().catch(() => '');
             const retryable = resp.status === 429 || resp.status >= 500 || resp.status === 408;
-            throw new DirectorApiError(`请求失败 (${resp.status}): ${txt.slice(0, 220)}`, { status: resp.status, retryable });
+            const effortHint = (resp.status === 400 && /reasoning_effort|unknown parameter|unrecognized/i.test(txt))
+                ? '（提示：当前模型/中转可能不支持 reasoning_effort，请切回 off 重试）'
+                : '';
+            throw new DirectorApiError(`请求失败 (${resp.status}): ${txt.slice(0, 220)}${effortHint}`, { status: resp.status, retryable });
         }
         const ctype = String(resp.headers?.get?.('content-type') || '').toLowerCase();
         if (payload.stream && ctype.includes('text/event-stream')) {
-            return await readSseDirectorStream(resp, { onProgress });
+            const streamRes = await readSseDirectorStream(resp, { onProgress });
+            return { ...unwrapTransportResponse(streamRes, guarded.meta), transportTags: guarded.meta.activeTags };
         }
         const rawBodyText = await resp.text().catch(() => '');
         let data;
@@ -418,7 +445,7 @@ async function singleGenerateCall(config, messages, { signal, getRequestHeaders,
         if (data?.error) {
             throw new DirectorApiError(typeof data.error === 'string' ? data.error : data.error.message || 'API 返回错误');
         }
-        return extractContentAndReasoningFromJson(data);
+        return { ...unwrapTransportResponse(extractContentAndReasoningFromJson(data), guarded.meta), transportTags: guarded.meta.activeTags };
     } catch (err) {
         if (timedOut) throw new DirectorApiError(`请求超时 (>${timeoutSec}s)`, { retryable: true });
         if (ctrl.signal.aborted) throw new DirectorApiError('请求已取消', { retryable: false });
@@ -429,6 +456,8 @@ async function singleGenerateCall(config, messages, { signal, getRequestHeaders,
         signal?.removeEventListener('abort', onExtAbort);
     }
 }
+
+export { listActiveTransportGuardTags };
 
 export async function callDirectorWithRetry(config, messages, {
     validateAndParse = null,

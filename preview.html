@@ -173,7 +173,8 @@
         </div>
       </div>
       <div class="st-gmdp-top-actions">
-        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="pv-open-sticky">便签小窗</button>
+        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="pv-open-logs" title="打开模拟运行日志小窗">日志</button>
+<button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="pv-open-sticky">便签小窗</button>
         <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="pv-theme-btn" title="切换暗色/纸感亮色">◐</button>
         <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="pv-close-modal" title="关闭并自动上锁（Esc）">×</button>
       </div>
@@ -201,7 +202,7 @@
             <div class="st-gmdp-step-grid">
               <div class="st-gmdp-step-card">
                 <span class="st-gmdp-step-num">① 填写 API 与模型</span>
-                <span class="st-gmdp-step-desc">任意 OpenAI 兼容接口都可，默认保持 reasoning_effort = off。</span>
+                <span class="st-gmdp-step-desc">任意 OpenAI 兼容接口都可，默认 reasoning_effort = medium（旧中转不支持时切 off）。</span>
                 <button type="button" class="st-gmdp-btn st-gmdp-btn-sm st-gmdp-btn-primary" id="pv-onb-step1">去填写接口</button>
               </div>
               <div class="st-gmdp-step-card">
@@ -458,7 +459,7 @@
                 </select>
               </div>
               <div class="st-gmdp-field">
-                <label>reasoning_effort（非支持模型请选 off）</label>
+                <label>reasoning_effort（默认 medium，不支持请选 off）</label>
                 <select id="pv-effort">
                   <option value="off">off（标准兼容推荐）</option>
                   <option value="low">low</option>

@@ -272,6 +272,7 @@ export async function executeChapterArchitectRun({
             timeoutSec: Math.max(15, Math.min(180, Math.floor(Number(cfg.architectTimeoutSec) || 90))),
             autoRetryCount: Math.max(0, Math.min(2, Math.floor(Number(cfg.architectRetryCount) || 0))),
             temperature: Number.isFinite(Number(cfg.architectTemperature)) ? Number(cfg.architectTemperature) : 0.75,
+            transportGuards: cfg.transportGuards || {},
         };
 
         const validationRules = {
@@ -332,7 +333,14 @@ export async function executeChapterArchitectRun({
             return { status: 'aborted', reason: 'aborted', blueprint: null };
         }
         const reason = err?.isRefusal ? 'refusal' : err?.isValidationError ? 'validation_failed' : 'api_error';
-        onSkipped?.(`单章细纲未通过校验或请求失败，已自动跳过并直出正文（${msg.slice(0, 140)}）`, reason);
+        onSkipped?.(`单章细纲未通过校验或请求失败，已自动跳过并直出正文（${msg.slice(0, 140)}）`, reason, {
+            finishReason: String(err?.finishReason || ''),
+            rawChars: Number.isFinite(Number(err?.rawChars)) ? Number(err.rawChars) : null,
+            reasoningChars: Number.isFinite(Number(err?.reasoningChars)) ? Number(err.reasoningChars) : null,
+            issues: Array.isArray(err?.issues) && err.issues.length > 0 ? err.issues.map(String) : [msg],
+            rawPreview: String(err?.rawPreview || ''),
+            model: effectiveModel,
+        });
         return { status: 'skipped', reason, error: msg, blueprint: null };
     }
 }

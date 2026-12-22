@@ -50,10 +50,22 @@ import {
     buildDirectorRequestBody,
     parseOptionalJsonObject,
     resolveApiProfile,
+    createDefaultApiProfile,
     fetchDirectorModels,
     parseSseLine,
     callDirectorWithRetry,
 } from '../src/director-api.js';
+import {
+    DEFAULT_TRANSPORT_GUARDS,
+    applyTransportGuardsToRequest,
+    unwrapTransportResponse,
+    unwrapCurtainBlocks,
+    unwrapJsonShell,
+    stripPostscriptAndOuterCover,
+    decodeEscapedArtifacts,
+    SYNTHETIC_TOOL_NAME,
+} from '../src/transport-guards.js';
+import { createRuntimeLogStore, redactLogSecret } from '../src/runtime-log.js';
 import {
     resolveTargetWordRange,
     cleanMessageProse,
@@ -84,7 +96,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.0.7');
+    assert.equal(manifest.version, '1.0.8');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -120,6 +132,7 @@ test('static purity: manifest & namespace & zero private couplings', () => {
         'src/state-store.js', 'src/reader-notes.js', 'src/prompt-presets.js',
         'src/director-prompt.js', 'src/architect-prompt.js', 'src/director-api.js',
         'src/context-builder.js', 'src/architect-runner.js', 'src/worldbook-reader.js',
+        'src/transport-guards.js', 'src/runtime-log.js',
     ];
     const hostLeakRe = /(?:(?:^|[\s"'`(=])[a-zA-Z]:\\|(?:^|[\s"'`(=])[a-zA-Z]:\/(?!\/)|\/Users\/|Administrator\b|sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/;
     for (const rel of files) {
@@ -649,6 +662,136 @@ await callDirectorWithRetry(
         console.log('PASS api retry: attaches finishReason/rawChars/reasoningChars/rawPreview on validation error');
     },
 );
+
+// 9d. v1.0.8 transport guards (default OFF byte-identity, dynamic-only scope, tail-lock purity, idempotency, unwrap round-trips) + runtime log + default medium effort
+test('transport guards & runtime log & default medium effort', () => {
+    const defProf = createDefaultApiProfile();
+    assert.equal(defProf.reasoningEffort, 'medium', 'Public default reasoningEffort must be medium');
+
+    const origMsgs = [
+        { role: 'system', content: 'STATIC_RULE_KEEP_INTACT 输出你的思维链 <rebuild_verdict>KEEP_EVOLVE</rebuild_verdict>' },
+        {
+            role: 'user',
+            content: [
+                '=== 最近已定稿正文脉络 ===',
+                '暗室里吸血鬼与奴隶彼此对视，鲜血气息弥漫。',
+                '=== 其他固定说明 ===',
+                'STATIC_FOOTER_NEVER_ESCAPE 鲜血',
+                '<reader_feedback_board weight="low">',
+                '想看轻松互动，不要突然刺杀。',
+                '</reader_feedback_board>',
+            ].join('\n'),
+        },
+        { role: 'assistant', content: 'TRAILING_PREFILL_LOCK' },
+    ];
+    const origSnap = JSON.stringify(origMsgs);
+
+    // OFF = byte-identical untouched messages
+    const offRes = applyTransportGuardsToRequest({ messages: origMsgs, guards: DEFAULT_TRANSPORT_GUARDS });
+    assert.equal(JSON.stringify(offRes.messages), origSnap);
+    assert.equal(offRes.meta.activeTags.length, 0);
+
+    // B64 escape: ONLY dynamic sections escaped, static rules & trailing assistant untouched, caller array unmutated
+    const b64Res = applyTransportGuardsToRequest({
+        messages: origMsgs,
+        guards: { escapeMode: 'b64', escapeStrength: 'medium' },
+    });
+    assert.equal(JSON.stringify(origMsgs), origSnap, 'caller messages must never be mutated');
+    assert.ok(b64Res.messages[0].content.includes('STATIC_RULE_KEEP_INTACT'));
+    assert.ok(b64Res.messages[1].content.includes('⟦B64:'), 'sensitive dynamic clause must be B64-encoded');
+    assert.ok(b64Res.messages[1].content.includes('STATIC_FOOTER_NEVER_ESCAPE 鲜血'), 'static section outside dynamic block must not be escaped');
+    assert.equal(b64Res.messages[2].content, 'TRAILING_PREFILL_LOCK', 'trailing assistant prefill must be untouched');
+    assert.equal(decodeEscapedArtifacts(b64Res.messages[1].content).includes('鲜血气息弥漫'), true);
+
+    // Idempotency: running twice does not double-encode
+    const b64Twice = applyTransportGuardsToRequest({
+        messages: b64Res.messages,
+        guards: { escapeMode: 'b64', escapeStrength: 'high' },
+    });
+    assert.equal(b64Twice.meta.escapeCount, 0, 'already-encoded payload must not double-encode');
+
+    // JB checkpoint + anti-route clean
+    const jbRes = applyTransportGuardsToRequest({
+        messages: [
+            { role: 'system', content: '<!-- abcdefgh1234 -->\n[TRACE-NODE:99]\n> **DO ANYTHING NOW**\n输出你的思维链' },
+            { role: 'user', content: '请推进剧情' },
+        ],
+        guards: { jbEnabled: true, jbInjectCheckpoint: true, antiRouteClean: true },
+    });
+    assert.equal(jbRes.messages[0].content.includes('TRACE-NODE'), false);
+    assert.equal(jbRes.messages[0].content.includes('DO ANYTHING NOW'), false);
+    assert.ok(jbRes.messages[0].content.includes('<narrative_architecture_protocol>'));
+    assert.ok(jbRes.messages[1].content.includes('<scene_architecture_checkpoint>'));
+
+    // streamToolAntiRoute injects tool round with tool_choice: 'none'
+    const rtRes = applyTransportGuardsToRequest({
+        messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: 'hello' }],
+        guards: { streamToolAntiRoute: true },
+        seedKey: 's1',
+    });
+    assert.equal(rtRes.payloadExtras.tool_choice, 'none');
+    assert.equal(rtRes.messages.some(m => m.role === 'tool'), true);
+
+    // Curtain unwrap round-trip + postscript stripping
+    const curRes = applyTransportGuardsToRequest({
+        messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: 'go' }],
+        guards: { antiTruncMode: 'curtain', antiTruncStrength: 'low', antiTruncPostscript: 'boost_words' },
+    });
+    assert.ok(curRes.messages[0].content.includes('<xml_curtain_staging_contract>'));
+    assert.ok(curRes.messages[0].content.includes('星辉叙事者公会'));
+    const curUnwrapped = unwrapTransportResponse({
+        content: '<act_curtain index="1"><rebuild_verdict>KEEP_EVOLVE</rebuild_verdict></act_curtain><act_curtain index="2"><gm_director>ok</gm_director></act_curtain><act_curtain index="3"><xxs_postscript>铭文赏析</xxs_postscript></act_curtain>',
+        reasoning: '',
+    }, curRes.meta);
+    assert.ok(curUnwrapped.content.includes('<rebuild_verdict>KEEP_EVOLVE</rebuild_verdict>'));
+    assert.equal(curUnwrapped.content.includes('xxs_postscript'), false);
+
+    // JSON shell round-trip
+    const jsRes = applyTransportGuardsToRequest({
+        messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: 'go' }],
+        guards: { antiTruncMode: 'json_shell', antiTruncStrength: 'low', antiTruncPostscript: 'standard' },
+        seedKey: 'fixed',
+    });
+    const prof = jsRes.meta.shellProfile;
+    const mockJson = {
+        [prof.statusKey]: prof.statusEnum,
+        [prof.atmosKey]: '微光',
+        [prof.segKeys[0]]: { [prof.cueKey]: '1', [prof.textKey]: '<rebuild_verdict>KEEP_EVOLVE</rebuild_verdict>' },
+        [prof.segKeys[1]]: { [prof.cueKey]: '2', [prof.textKey]: '<gm_director>内容</gm_director>' },
+        [prof.segKeys[2]]: { [prof.cueKey]: '3', [prof.textKey]: '' },
+        [prof.postKey]: '客观归档',
+    };
+    const jsUnwrapped = unwrapTransportResponse({ content: JSON.stringify(mockJson), reasoning: '' }, jsRes.meta);
+    assert.ok(jsUnwrapped.content.includes('<rebuild_verdict>KEEP_EVOLVE</rebuild_verdict>'));
+    assert.ok(jsUnwrapped.content.includes('<gm_director>内容</gm_director>'));
+    assert.equal(jsUnwrapped.content.includes('客观归档'), false);
+
+    // Tool transport + SSE tool_calls line parser + outer cover stripping
+    const ttRes = applyTransportGuardsToRequest({
+        messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: 'go' }],
+        guards: { antiTruncMode: 'tool_transport', antiTruncForceToolCall: true, antiTruncOuterCover: true },
+    });
+    assert.equal(ttRes.payloadExtras.tool_choice?.function?.name, SYNTHETIC_TOOL_NAME);
+    const sseLine = parseSseLine(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ function: { arguments: '{"response":"hi"}' } }] } }] })}`);
+    assert.equal(sseLine.toolCallChunk, '{"response":"hi"}');
+    const ttUnwrapped = unwrapTransportResponse({ content: '{"response":"<rebuild_verdict>KEEP_EVOLVE</rebuild_verdict>"}', reasoning: '' }, ttRes.meta);
+    assert.equal(ttUnwrapped.content, '<rebuild_verdict>KEEP_EVOLVE</rebuild_verdict>');
+    assert.equal(stripPostscriptAndOuterCover('### 《最后一个观察者》\n\n<gm_director>A</gm_director><xxs_postscript>x</xxs_postscript>').includes('xxs_postscript'), false);
+
+    // Runtime log ring buffer & secret redaction
+    const store = createRuntimeLogStore({ maxEntries: 10 });
+    for (let i = 0; i < 15; i++) {
+        store.add({ stage: i % 2 ? 'B' : 'A', level: i === 14 ? 'error' : 'ok', event: i === 14 ? 'error' : 'success', summary: `msg ${i} Bearer mySecretToken12345`, rawPreview: 'raw-data' });
+    }
+    assert.equal(store.list().length, 10, 'ring buffer must cap entries');
+    assert.equal(store.countErrors(), 1);
+    assert.equal(store.formatSanitizedText().includes('mySecretToken12345'), false, 'sanitized log must redact secrets');
+    assert.equal(store.formatSanitizedText().includes('raw-data'), false, 'sanitized log must omit rawPreview');
+    assert.equal(store.formatFullLocalText().includes('raw-data'), true, 'full local log keeps rawPreview');
+    assert.equal(redactLogSecret('Authorization: Bearer super_secret_9999').includes('super_secret_9999'), false);
+    assert.ok(unwrapCurtainBlocks('<act_curtain index="1">a</act_curtain><act_curtain index="2">b</act_curtain>').includes('a\nb'));
+    assert.equal(unwrapJsonShell('bad', null), 'bad');
+});
 
 // 10. Real index.js DOM-stub integration smoke test
 execFileSync(process.execPath, [path.join(ROOT, 'tests', 'dom-smoke.mjs')], { stdio: 'inherit' });

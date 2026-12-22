@@ -1,0 +1,167 @@
+/**
+ * In-memory rolling runtime log store for ST-GM-Director (Stage A / Stage B / API).
+ *
+ * - Keeps at most 60 entries purely in RAM (never bloats chat `.jsonl` archives).
+ * - Automatically redacts API keys, Bearer tokens, and auth headers.
+ * - Separates sanitized sharing output (no rawPreview) from full local debugging output.
+ */
+
+export const MAX_RUNTIME_LOG_ENTRIES = 60;
+export const MAX_LOG_RAW_PREVIEW_CHARS = 2400;
+
+export function redactLogSecret(raw) {
+    const s = String(raw ?? '');
+    if (!s) return '';
+    return s
+        .replace(/Bearer\s+[A-Za-z0-9._~+/-]{8,}/gi, 'Bearer [REDACTED]')
+        .replace(/\bsk-[A-Za-z0-9_-]{12,}/g, 'sk-[REDACTED]')
+        .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, 'AIza[REDACTED]')
+        .replace(/\b(?:ghp|github_pat)_[A-Za-z0-9_]{16,}/g, '[REDACTED_TOKEN]')
+        .replace(/(["']?(?:authorization|x-api-key|api[-_]?key|proxy_password)["']?\s*[:=]\s*["']?)[^"',\s}\]]+/gi, '$1[REDACTED]');
+}
+
+export function createRuntimeLogStore({ maxEntries = MAX_RUNTIME_LOG_ENTRIES } = {}) {
+    const cap = Math.max(10, Math.min(200, Math.floor(Number(maxEntries) || MAX_RUNTIME_LOG_ENTRIES)));
+    let seq = 0;
+    const entries = [];
+    const listeners = new Set();
+
+    const notify = () => {
+        for (const fn of listeners) {
+            try {
+                fn(entries);
+            } catch {
+                // Ignore subscriber errors
+            }
+        }
+    };
+
+    function add({
+        stage = 'A',
+        level = 'info',
+        event = 'info',
+        model = '',
+        latencyMs = null,
+        attempts = null,
+        finishReason = '',
+        rawChars = null,
+        reasoningChars = null,
+        summary = '',
+        issues = [],
+        rawPreview = '',
+        transportTags = [],
+    } = {}) {
+        const entry = {
+            id: ++seq,
+            at: new Date().toISOString(),
+            stage: String(stage || 'A').toUpperCase(),
+            level: ['info', 'ok', 'warn', 'error'].includes(level) ? level : 'info',
+            event: String(event || 'info'),
+            model: String(model || '').slice(0, 120),
+            latencyMs: Number.isFinite(Number(latencyMs)) ? Math.round(Number(latencyMs)) : null,
+            attempts: Number.isFinite(Number(attempts)) ? Math.floor(Number(attempts)) : null,
+            finishReason: String(finishReason || ''),
+            rawChars: Number.isFinite(Number(rawChars)) ? Math.floor(Number(rawChars)) : null,
+            reasoningChars: Number.isFinite(Number(reasoningChars)) ? Math.floor(Number(reasoningChars)) : null,
+            summary: redactLogSecret(summary).slice(0, 500),
+            issues: Array.isArray(issues) ? issues.map(i => redactLogSecret(i).slice(0, 320)).filter(Boolean) : [],
+            rawPreview: rawPreview ? redactLogSecret(rawPreview).slice(0, MAX_LOG_RAW_PREVIEW_CHARS) : '',
+            transportTags: Array.isArray(transportTags) ? transportTags.map(t => String(t)).filter(Boolean) : [],
+        };
+        entries.unshift(entry);
+        if (entries.length > cap) entries.length = cap;
+        notify();
+        return entry;
+    }
+
+    function list({ errorsOnly = false } = {}) {
+        if (errorsOnly) return entries.filter(e => e.level === 'error' || e.level === 'warn');
+        return entries.slice();
+    }
+
+    function clear() {
+        entries.length = 0;
+        notify();
+    }
+
+    function countErrors() {
+        return entries.filter(e => e.level === 'error').length;
+    }
+
+    function subscribe(fn) {
+        if (typeof fn !== 'function') return () => {};
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+    }
+
+    function formatEntryLine(e, { includeRaw = false } = {}) {
+        const meta = [
+            `[${e.at}]`,
+            `[Stage ${e.stage}]`,
+            `[${e.level.toUpperCase()}/${e.event}]`,
+            e.model ? `model=${e.model}` : '',
+            e.latencyMs !== null ? `${e.latencyMs}ms` : '',
+            e.attempts !== null ? `try=${e.attempts}` : '',
+            e.finishReason ? `finish=${e.finishReason}` : '',
+            e.rawChars !== null ? `out=${e.rawChars}c` : '',
+            e.reasoningChars !== null ? `think=${e.reasoningChars}c` : '',
+            e.transportTags?.length ? `guards=${e.transportTags.join(',')}` : '',
+        ].filter(Boolean).join(' ');
+        const lines = [`${meta}\n  ${e.summary}`];
+        if (e.issues?.length) {
+            lines.push(`  issues:\n${e.issues.map((it, idx) => `    ${idx + 1}. ${it}`).join('\n')}`);
+        }
+        if (includeRaw && e.rawPreview) {
+            lines.push(`  --- rawPreview (<= ${MAX_LOG_RAW_PREVIEW_CHARS}c, local debug only) ---\n${e.rawPreview}`);
+        }
+        return lines.join('\n');
+    }
+
+    function formatSanitizedText({ limit = 40 } = {}) {
+        const slice = entries.slice(0, Math.max(1, limit));
+        if (slice.length === 0) return '（暂无运行日志）';
+        return [
+            '# ST-GM-Director Sanitized Runtime Log (No API Keys / No Raw Response)',
+            ...slice.map(e => formatEntryLine(e, { includeRaw: false })),
+        ].join('\n\n');
+    }
+
+    function formatFullLocalText({ limit = 40 } = {}) {
+        const slice = entries.slice(0, Math.max(1, limit));
+        if (slice.length === 0) return '（暂无运行日志）';
+        return [
+            '# ST-GM-Director Full Local Runtime Log (Contains rawPreview — DO NOT share publicly without review)',
+            ...slice.map(e => formatEntryLine(e, { includeRaw: true })),
+        ].join('\n\n');
+    }
+
+    function summarizeRecent({ limit = 15 } = {}) {
+        return entries.slice(0, Math.max(1, limit)).map(e => ({
+            at: e.at,
+            stage: e.stage,
+            level: e.level,
+            event: e.event,
+            model: e.model,
+            latencyMs: e.latencyMs,
+            attempts: e.attempts,
+            finishReason: e.finishReason,
+            rawChars: e.rawChars,
+            reasoningChars: e.reasoningChars,
+            transportTags: e.transportTags,
+            summary: e.summary,
+            issueCount: e.issues.length,
+        }));
+    }
+
+    return {
+        maxEntries: cap,
+        add,
+        list,
+        clear,
+        countErrors,
+        subscribe,
+        formatSanitizedText,
+        formatFullLocalText,
+        summarizeRecent,
+    };
+}
