@@ -118,19 +118,35 @@ function extractTag(text, tagName) {
             }
         }
     }
+    const isGmDirector = tagName.toLowerCase() === 'gm_director';
     const openRe = new RegExp(`<${tagName}\\b[^>]*>`, 'gi');
     const closeRe = new RegExp(`<\\/${tagName}\\s*>`, 'gi');
-    const firstOpen = openRe.exec(searchSrc);
-    if (!firstOpen) return '';
-    let lastClose = null;
+    const opens = [];
+    const closes = [];
+    let om;
+    while ((om = openRe.exec(searchSrc)) !== null) {
+        opens.push({ index: om.index, end: om.index + om[0].length });
+    }
     let cm;
     while ((cm = closeRe.exec(searchSrc)) !== null) {
-        if (cm.index >= firstOpen.index + firstOpen[0].length) {
-            lastClose = cm;
+        closes.push({ index: cm.index, end: cm.index + cm[0].length });
+    }
+    if (opens.length === 0 || closes.length === 0) return '';
+    const lastClose = closes[closes.length - 1];
+    if (isGmDirector) {
+        const firstOpen = opens[0];
+        if (lastClose.index < firstOpen.end) return '';
+        return searchSrc.slice(firstOpen.end, lastClose.index).trim();
+    }
+    let pickedOpen = null;
+    for (let i = opens.length - 1; i >= 0; i--) {
+        if (opens[i].end <= lastClose.index) {
+            pickedOpen = opens[i];
+            break;
         }
     }
-    if (!lastClose) return '';
-    return searchSrc.slice(firstOpen.index + firstOpen[0].length, lastClose.index).trim();
+    if (!pickedOpen) return '';
+    return searchSrc.slice(pickedOpen.end, lastClose.index).trim();
 }
 
 export function normalizeVerdict(raw, mode = 'auto') {
@@ -163,7 +179,7 @@ export function appendValidationRetryFeedback(messages, issues = [], attempt = 1
 }
 
 function measureDirectorSectionChars(dir) {
-    const headerRe = /(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?\[\s*([1-6])\s*[.．、][^\]]*\](?:\*{1,2})?/g;
+    const headerRe = /(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?(?:[-*]\s+)?[\[\u3010]\s*([1-6])\s*[.．、:：][^\r\n\]\u3011]*[\]\u3011](?:\*{1,2})?/g;
     const markers = [];
     let m;
     while ((m = headerRe.exec(dir)) !== null) {
@@ -209,8 +225,11 @@ export function parseAndValidateDirectorResponse(rawText, {
     const requiredTags = ['rebuild_verdict', 'appeal_score', 'dropoff_risk', 'director_audit', 'gm_director'];
     const extracted = {};
     const issues = [];
+    const fr = String(finishReason || '').trim().toLowerCase();
+    const rLen = String(reasoningText ?? '').trim().length;
+    const maxLabel = Number.isFinite(Number(maxTokens)) && Number(maxTokens) > 0 ? String(Math.floor(Number(maxTokens))) : '当前';
     for (const tag of requiredTags) {
-        const openRe = new RegExp(`<${tag}\\b`, 'i');
+        const openRe = new RegExp(`<${tag}\\b[^>]*>`, 'i');
         const closeRe = new RegExp(`<\\/${tag}\\s*>`, 'i');
         if (!openRe.test(raw) || !closeRe.test(raw)) {
             if (!lenient) issues.push(`缺少完整闭合的 <${tag}>...</${tag}>`);
@@ -260,7 +279,7 @@ export function parseAndValidateDirectorResponse(rawText, {
         if (hollowMatches >= 1) {
             issues.push(`检出空壳占位词（${hollowMatches} 处）`);
         }
-        if (!/\[\s*\d+\s*\/\s*\d+\s*\]/.test(directorText)) {
+        if (!/[\[\u3010]\s*\d+\s*\/\s*\d+\s*[\]\u3011]/.test(directorText)) {
             issues.push('<gm_director> 缺少外部势力 [X/Y] 离散推进时钟');
         }
     }
@@ -268,7 +287,7 @@ export function parseAndValidateDirectorResponse(rawText, {
     if (auditText) {
         const missingAudit = [];
         for (const num of [1, 2, 3, 4, 5]) {
-            const re = new RegExp(`(?:^|\\n)\\s*${num}\\s*[.．、]`);
+            const re = new RegExp(`(?:^|\\n)\\s*(?:#{1,4}\\s*)?(?:[-*+]\\s+)?(?:\\*{1,2})?${num}\\s*[.．、）)]`);
             if (!re.test(auditText)) missingAudit.push(`${num}.`);
         }
         if (missingAudit.length > 0) {
@@ -286,7 +305,13 @@ export function parseAndValidateDirectorResponse(rawText, {
     }
 
     if (issues.length > 0) {
-        throw new DirectorValidationError(`结构校验未通过（${issues.join('；')}）`, issues);
+        const finalIssues = [...issues];
+        if (fr === 'length') {
+            finalIssues.unshift(`疑似输出被截断（finish_reason=length，当前 maxTokens=${maxLabel}，思考=${rLen}字，建议调大上限或降 reasoning_effort）`);
+        } else if (fr === 'content_filter') {
+            finalIssues.unshift('上游触发内容审核截断（finish_reason=content_filter）');
+        }
+        throw new DirectorValidationError(`结构校验未通过（${finalIssues.join('；')}）`, finalIssues);
     }
 
     const verdict = normalizeVerdict(extracted.rebuild_verdict, mode);

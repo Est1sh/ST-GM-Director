@@ -469,6 +469,7 @@ export async function callDirectorWithRetry(config, messages, {
                 throw new DirectorApiError('请求已取消', { retryable: false });
             }
         }
+        let attemptMeta = null;
         try {
             const result = await singleGenerateCall(config, attemptMessages, {
                 signal,
@@ -476,6 +477,12 @@ export async function callDirectorWithRetry(config, messages, {
                 onProgress,
                 fetchImpl,
             });
+            attemptMeta = {
+                finishReason: result.finishReason || '',
+                rawChars: String(result.content ?? '').length,
+                reasoningChars: String(result.reasoning ?? '').length,
+                rawPreview: String(result.content ?? '').slice(0, 2400),
+            };
             const parsed = typeof validateAndParse === 'function'
                 ? validateAndParse(result.content, result.reasoning, {
                     finishReason: result.finishReason || '',
@@ -491,6 +498,12 @@ export async function callDirectorWithRetry(config, messages, {
                 latencyMs: Date.now() - startAt,
             };
         } catch (err) {
+            if (err && typeof err === 'object' && attemptMeta) {
+                err.finishReason = attemptMeta.finishReason;
+                err.rawChars = attemptMeta.rawChars;
+                err.reasoningChars = attemptMeta.reasoningChars;
+                err.rawPreview = attemptMeta.rawPreview;
+            }
             lastError = err;
             if (err instanceof DirectorApiError && !err.retryable) break;
             if (attempt >= maxRetries) break;

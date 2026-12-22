@@ -51,6 +51,7 @@ import {
     resolveApiProfile,
     fetchDirectorModels,
     parseSseLine,
+    callDirectorWithRetry,
 } from '../src/director-api.js';
 import {
     resolveTargetWordRange,
@@ -82,7 +83,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.0.5');
+    assert.equal(manifest.version, '1.0.6');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -259,6 +260,10 @@ test('index.js regression gates: turn-note survival, debounce, AbortController, 
     assert.ok(idx.includes('data-maxtok-preset="60000"'), 'index.js must provide 60000 quick maxTokens preset button');
     assert.ok(idx.includes('maxTokens: 32000'), 'default maxTokens must be 32000');
     assert.ok(idx.includes('architectMaxTokens: 8192'), 'default architectMaxTokens must be 8192');
+    // v1.0.6 failure details UI & privacy isolation gate
+    assert.ok(idx.includes('id="st-gmdp-failure-details"') && idx.includes('stageALastFailureMeta'), 'v1.0.6 failure inspector or meta missing');
+    const diagBody = idx.slice(idx.indexOf('function buildSanitizedDiagnosticReport'), idx.indexOf('let modalRootEl'));
+    assert.equal(diagBody.includes('rawPreview'), false, 'buildSanitizedDiagnosticReport must NEVER include rawPreview');
 });
 
 // 4. Stage A strict & lenient parser + configurable inspection rules
@@ -334,6 +339,37 @@ test('stage A parser: strict validation, escalation guard, and lenient fallback'
     const msgs = buildDirectorUserMessages({ mode: 'auto', readerFeedbackXml: '<reader_feedback_board weight="low">少点压抑</reader_feedback_board>' });
     assert.equal(msgs[0].role, 'system');
     assert.ok(msgs[1].content.includes('reader_feedback_board'));
+
+    // v1.0.6: fullwidth brackets, bold/list audit markers, preamble echo, and truncated length diagnostics
+    const variantSample = `前言误引用了 <appeal_score>1到10</appeal_score> 作为说明。
+<rebuild_verdict>KEEP_EVOLVE</rebuild_verdict>
+<appeal_score>8</appeal_score>
+<dropoff_risk>低</dropoff_risk>
+<director_audit>
+- **1.** 节奏自然，人物交锋扎实。
+- **2.** 无原地打转。
+- **3.** 铺垫过渡自然。
+- **4.** 角色有立体感。
+- **5.** 继续推进码头线。
+</director_audit>
+<gm_director>
+【1. 后台深锁】港务司副官暗中与走私帮勾连，计划在潮汛之夜转移账簿并灭口目击者，表面上伪装成正常例行查税，实则借查税封锁航道以掩盖失踪船货。前台暂不揭穿真实主谋。
+【2. 外部独立舞台】巡查队与旧商会因仓储税权发生公开争执【2/5】，即使无人插手也会引发封仓风波并波及街市物价。另一条线中老码头工会正在筹备罢工【1/4】。
+【3. 伏笔动态轨】账房印章残缺微痕已经埋下，本轮可选开放灵感：借验货名义旁敲侧击副官手下，或放任两方互相试探坐收渔利；若用户另开路线即作废。
+【4. 双轨追更雷达】评分 8/10，弃坑风险低，当前处于铺垫期，可适时兑现一次扎实小破局并在日常中留人物呼吸。
+【5. 人物弧光】副官维持礼貌但明显焦躁，老掌柜虽贪财却守底线，可在接下来提供有代价的情报交换。
+【6. 四维冷却去重】重复盘问门卫已冷却，旧债纠纷暂时水下封存，下轮禁止原样复演。
+</gm_director>`;
+    const variantParsed = parseAndValidateDirectorResponse(variantSample);
+    assert.equal(variantParsed.appealScore, 8);
+    assert.equal(variantParsed.verdict, VERDICTS.KEEP_EVOLVE);
+    assert.throws(
+        () => parseAndValidateDirectorResponse(
+            '<rebuild_verdict>KEEP_EVOLVE</rebuild_verdict><appeal_score>7</appeal_score><dropoff_risk>低</dropoff_risk><director_audit>1. a\n2. b\n3. c\n4. d\n5. e</director_audit><gm_director>[1. 后台] 写到一半被截',
+            { finishReason: 'length', reasoningText: '思'.repeat(25), maxTokens: 16384 },
+        ),
+        err => err.message.includes('finish_reason=length') && err.message.includes('16384') && err.message.includes('思考=25字') && err.message.includes('</gm_director>'),
+    );
 });
 
 // 5. Stage B strict & lenient parser + configurable bypass
@@ -555,6 +591,39 @@ assert.equal(archCtxFail.status, 'skipped');
 assert.ok(ctxThrowNotice.includes('macro_boom'), 'context/message build throw must route through onSkipped');
 passed++;
 console.log('PASS stage B runner: context-bundle errors never escape silently');
+
+// 9c. callDirectorWithRetry attaches failure metadata without altering error text
+await callDirectorWithRetry(
+    { apiUrl: 'https://api.example.com/v1', apiKey: 'k', model: 'm', transport: 'direct', stream: false, autoRetryCount: 0, maxTokens: 4096 },
+    [{ role: 'user', content: 'hi' }],
+    {
+        fetchImpl: async () => ({
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            async text() {
+                return JSON.stringify({
+                    choices: [{
+                        finish_reason: 'length',
+                        message: { content: '<rebuild_verdict>KEEP_EVOLVE</rebuild_verdict>', reasoning_content: '想'.repeat(12) },
+                    }],
+                });
+            },
+        }),
+        validateAndParse: (c, r, meta) => parseAndValidateDirectorResponse(c, { reasoningText: r, finishReason: meta.finishReason, maxTokens: meta.maxTokens }),
+    },
+).then(
+    () => { throw new Error('expected validation failure'); },
+    err => {
+        assert.equal(err.finishReason, 'length');
+        assert.equal(err.rawChars, '<rebuild_verdict>KEEP_EVOLVE</rebuild_verdict>'.length);
+        assert.equal(err.reasoningChars, 12);
+        assert.ok(err.rawPreview.includes('<rebuild_verdict>KEEP_EVOLVE</rebuild_verdict>'));
+        assert.ok(err.message.includes('finish_reason=length'));
+        passed++;
+        console.log('PASS api retry: attaches finishReason/rawChars/reasoningChars/rawPreview on validation error');
+    },
+);
 
 // 10. Real index.js DOM-stub integration smoke test
 execFileSync(process.execPath, [path.join(ROOT, 'tests', 'dom-smoke.mjs')], { stdio: 'inherit' });

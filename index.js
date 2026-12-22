@@ -241,6 +241,7 @@ let runtimeState = {
     phase: 'idle',
     statusText: '待机中',
     lastError: '',
+    lastFailure: null,
     lastLatencyMs: 0,
     lastAttempts: 0,
     streamProgress: '',
@@ -397,6 +398,13 @@ function buildSanitizedDiagnosticReport(ctx = getContext(), cfg = getSettings())
             stageALatencyMs: runtimeState.lastLatencyMs,
             stageAAttempts: runtimeState.lastAttempts,
             stageALastError: redactSecretString(runtimeState.lastError),
+            stageALastFailureMeta: runtimeState.lastFailure ? {
+                at: runtimeState.lastFailure.at,
+                finishReason: runtimeState.lastFailure.finishReason,
+                rawChars: runtimeState.lastFailure.rawChars,
+                reasoningChars: runtimeState.lastFailure.reasoningChars,
+                issues: (runtimeState.lastFailure.issues || []).map(i => redactSecretString(i)),
+            } : null,
             stageBPhase: architectRuntime.phase,
             stageBTrigger: architectRuntime.lastTriggerSource,
             stageBBypassReason: architectRuntime.lastBypassReason,
@@ -986,6 +994,7 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
         }
 
         selectedSnapshotKey = saved.key;
+        runtimeState.lastFailure = null;
         runtimeState.lastLatencyMs = res.latencyMs;
         runtimeState.lastAttempts = res.attempts;
         await saveChatMeta();
@@ -1002,7 +1011,23 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
         pendingTurnNoteToConsume = null;
         const msg = err?.message || String(err);
         if (msg.includes('已取消')) { setStatus('idle', '已取消'); hideTopToast(); return null; }
-        console.warn('[ST-GM-Director] Run failed:', err);
+        const failureInfo = {
+            at: new Date().toISOString(),
+            model: profile.model || '',
+            finishReason: String(err?.finishReason || ''),
+            rawChars: Number.isFinite(Number(err?.rawChars)) ? Number(err.rawChars) : null,
+            reasoningChars: Number.isFinite(Number(err?.reasoningChars)) ? Number(err.reasoningChars) : null,
+            issues: Array.isArray(err?.issues) && err.issues.length > 0 ? err.issues.map(String) : [msg],
+            rawPreview: String(err?.rawPreview || ''),
+        };
+        runtimeState.lastFailure = failureInfo;
+        console.warn('[ST-GM-Director] Run failed:', {
+            message: msg,
+            finishReason: failureInfo.finishReason,
+            rawChars: failureInfo.rawChars,
+            reasoningChars: failureInfo.reasoningChars,
+            issues: failureInfo.issues,
+        });
         setStatus('error', '推演失败（保留旧快照）', { error: msg });
         showTopToast('error', '剧作导演推演失败', String(msg).slice(0, 72), { autoHideMs: 7000 });
         return null;
@@ -1147,6 +1172,29 @@ function renderOverviewAndOrb() {
         if (architectRuntime.lastError) errs.push(`Stage B：${architectRuntime.lastError}`);
         errLine.textContent = errs.length > 0 ? `最近异常：${errs.join(' ｜ ')}` : '';
         errLine.style.display = errs.length > 0 ? 'block' : 'none';
+    }
+    const failDetails = modalRootEl.querySelector('#st-gmdp-failure-details');
+    const failPre = modalRootEl.querySelector('#st-gmdp-failure-pre');
+    if (failDetails && failPre) {
+        const lf = runtimeState.lastFailure;
+        if (lf) {
+            const metaLine = [
+                `时间：${lf.at}`,
+                lf.model ? `模型：${lf.model}` : '',
+                `finish_reason：${lf.finishReason || 'none'}`,
+                lf.rawChars !== null ? `正文=${lf.rawChars}字` : '',
+                lf.reasoningChars !== null ? `思考=${lf.reasoningChars}字` : '',
+            ].filter(Boolean).join(' · ');
+            const issueLines = (lf.issues || []).map((it, idx) => `${idx + 1}. ${it}`).join('\n');
+            const previewBlock = lf.rawPreview
+                ? `\n\n--- 原始响应预览（最多 2400 字，仅供本地排查，请勿直接发群） ---\n${lf.rawPreview}`
+                : '\n\n（本次无原始响应文本）';
+            failPre.textContent = `${metaLine}\n\n校验/错误详情：\n${issueLines}${previewBlock}`;
+            failDetails.style.display = 'block';
+        } else {
+            failPre.textContent = '';
+            failDetails.style.display = 'none';
+        }
     }
 
     const rules = getValidationRules(cfg);
@@ -1834,6 +1882,10 @@ function mountFloatingModal() {
                                 </div>
                             </div>
                             <div id="st-gmdp-error-line" class="st-gmdp-error-line" style="display:none;"></div>
+                            <details id="st-gmdp-failure-details" style="display:none;margin-top:6px;">
+                                <summary style="cursor:pointer;font-size:12px;color:var(--gmdp-ink-dim);">查看最近一次失败详情（仅存本地内存，不进存档或脱敏报告）</summary>
+                                <pre class="st-gmdp-readonly-pre" id="st-gmdp-failure-pre" style="margin-top:6px;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;"></pre>
+                            </details>
                             <div class="st-gmdp-btn-row">
                                 <button type="button" class="st-gmdp-btn st-gmdp-btn-primary" id="st-gmdp-run-auto"><i class="fa-solid fa-play"></i> 重推当前楼</button>
                                 <button type="button" class="st-gmdp-btn" id="st-gmdp-run-rebuild"><i class="fa-solid fa-rotate"></i> 强制推倒重构</button>
@@ -3163,6 +3215,7 @@ function initExtension() {
         activeChatNoteTask?.cancel();
         activeStickyNoteTask?.cancel();
         pendingTurnNoteToConsume = null;
+        runtimeState.lastFailure = null;
         spoilerUnlocked = false;
         selectedSnapshotKey = '';
         selectedBlueprintKey = '';
