@@ -125,6 +125,9 @@ export function buildDirectorRequestBody(config, messages, extraTransportPayload
         ? extraTransportPayload
         : {};
     const bodyExtras = { ...extraBody, ...transportExtras };
+    if (config.responseFormat === 'json_object') {
+        bodyExtras.response_format = { type: 'json_object' };
+    }
     if (useEffort && bodyExtras.reasoning_effort === undefined) {
         bodyExtras.reasoning_effort = effort;
     }
@@ -176,6 +179,9 @@ export function buildDirectorRequestBody(config, messages, extraTransportPayload
 export function extractContentAndReasoningFromJson(data) {
     if (typeof data === 'string') return { content: data.trim(), reasoning: '' };
     if (!data || typeof data !== 'object') return { content: '', reasoning: '' };
+    if (data.error) {
+        throw new DirectorApiError(typeof data.error === 'string' ? data.error : data.error.message || 'API 返回错误');
+    }
     const choice = data.choices?.[0];
     let content = '';
     let reasoning = '';
@@ -209,7 +215,8 @@ export function parseSseLine(line) {
     const trimmed = String(line ?? '').trim();
     if (!trimmed || !trimmed.startsWith('data:')) return null;
     const payload = trimmed.slice(5).trim();
-    if (!payload || payload === '[DONE]') return { done: true };
+    if (!payload) return null;
+    if (payload === '[DONE]') return { done: true };
     let json;
     try {
         json = JSON.parse(payload);
@@ -246,22 +253,19 @@ export function parseSseLine(line) {
 }
 
 export async function readSseDirectorStream(resp, { onProgress = null } = {}) {
-    const reader = resp.body?.getReader();
-    if (!reader) {
-        const data = await resp.json().catch(() => null);
-        return extractContentAndReasoningFromJson(data);
-    }
-    const decoder = new TextDecoder();
+    const reader = resp.body?.getReader?.();
+    if (!reader && !resp.text) return extractContentAndReasoningFromJson(await resp.json());
+    const decoder = reader ? new TextDecoder() : null;
     let buf = '';
     let content = '';
     let reasoning = '';
     let toolArgs = '';
     let finishReason = '';
-    let finished = false;
+    let eof = false;
 
     const handleLine = line => {
         const parsed = parseSseLine(line);
-        if (!parsed || parsed.done) return;
+        if (!parsed || parsed.done) return parsed?.done;
         if (parsed.reasoningChunk) reasoning += parsed.reasoningChunk;
         if (parsed.contentChunk) content += parsed.contentChunk;
         if (parsed.toolCallChunk) toolArgs += parsed.toolCallChunk;
@@ -276,21 +280,24 @@ export async function readSseDirectorStream(resp, { onProgress = null } = {}) {
     };
 
     try {
-        for (;;) {
+        while (reader) {
             const { done, value } = await reader.read();
-            if (done) break;
+            if (done) { eof = true; break; }
             buf += decoder.decode(value, { stream: true });
-            const lines = buf.split('\n');
+            const lines = buf.split(/\r\n?|\n/);
             buf = lines.pop() ?? '';
-            for (const line of lines) handleLine(line);
+            if (lines.some(handleLine)) break;
         }
-        buf += decoder.decode();
-        if (buf) {
-            for (const line of buf.split('\n')) handleLine(line);
+        if (!reader || eof) {
+            buf += reader ? decoder.decode() : await resp.text();
+            if (!reader && buf.trimStart().startsWith('{')) {
+                return extractContentAndReasoningFromJson(JSON.parse(buf));
+            }
+            buf.split(/\r\n?|\n/).some(handleLine);
         }
-        finished = true;
     } finally {
-        if (!finished) reader.cancel().catch(() => {});
+        if (reader && !eof) reader.cancel().catch(() => {});
+        reader?.releaseLock?.();
     }
 
     const finalContent = content.trim() ? content.trim() : toolArgs.trim();
@@ -381,6 +388,7 @@ export async function testDirectorConnection(config, { getRequestHeaders = null,
         [{ role: 'user', content: 'Ping. Reply with OK.' }],
         { getRequestHeaders, fetchImpl },
     );
+    if (!res.content) throw new DirectorApiError('接口未返回有效回复，请检查模型和接口地址', { retryable: false });
     return {
         ok: true,
         latencyMs: Date.now() - startAt,
@@ -431,19 +439,19 @@ async function singleGenerateCall(config, messages, { signal, getRequestHeaders,
             throw new DirectorApiError(`请求失败 (${resp.status}): ${txt.slice(0, 220)}${effortHint}`, { status: resp.status, retryable });
         }
         const ctype = String(resp.headers?.get?.('content-type') || '').toLowerCase();
-        if (payload.stream && ctype.includes('text/event-stream')) {
+        if (ctype.includes('text/event-stream')) {
             const streamRes = await readSseDirectorStream(resp, { onProgress });
             return { ...unwrapTransportResponse(streamRes, guarded.meta), transportTags: guarded.meta.activeTags };
         }
-        const rawBodyText = await resp.text().catch(() => '');
+        const rawBodyText = await resp.text();
+        if (/^\s*<(?:!doctype\s+html|html|head|body)\b/i.test(rawBodyText)) {
+            throw new DirectorApiError('接口返回 HTML 网页，请检查接口地址或网关状态', { retryable: false });
+        }
         let data;
         try {
             data = JSON.parse(rawBodyText);
         } catch {
             data = { content: rawBodyText };
-        }
-        if (data?.error) {
-            throw new DirectorApiError(typeof data.error === 'string' ? data.error : data.error.message || 'API 返回错误');
         }
         return { ...unwrapTransportResponse(extractContentAndReasoningFromJson(data), guarded.meta), transportTags: guarded.meta.activeTags };
     } catch (err) {
@@ -459,6 +467,19 @@ async function singleGenerateCall(config, messages, { signal, getRequestHeaders,
 
 export { listActiveTransportGuardTags };
 
+function waitForRetry(ms, signal) {
+    if (signal?.aborted) return;
+    return new Promise(resolve => {
+        const finish = () => {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', finish);
+            resolve();
+        };
+        const timer = setTimeout(finish, ms);
+        signal?.addEventListener('abort', finish, { once: true });
+    });
+}
+
 export async function callDirectorWithRetry(config, messages, {
     validateAndParse = null,
     onBuildRetryMessages = null,
@@ -467,7 +488,7 @@ export async function callDirectorWithRetry(config, messages, {
     onProgress = null,
     onRetry = null,
     fetchImpl = fetch,
-    sleepFn = ms => new Promise(resolve => setTimeout(resolve, ms)),
+    sleepFn = waitForRetry,
     baseDelayMs = 2000,
 } = {}) {
     const maxRetries = Math.max(0, Math.min(5, Math.floor(Number(config.autoRetryCount ?? 2))));
@@ -493,7 +514,7 @@ export async function callDirectorWithRetry(config, messages, {
             if (typeof onBuildRetryMessages === 'function' && lastError?.isValidationError) {
                 attemptMessages = onBuildRetryMessages(messages, lastError, attempt) || messages;
             }
-            await sleepFn(delayMs);
+            await sleepFn(delayMs, signal);
             if (signal?.aborted) {
                 throw new DirectorApiError('请求已取消', { retryable: false });
             }

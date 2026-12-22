@@ -27,6 +27,7 @@ import {
     resolveRecentTimelineSnapshots,
     countConsecutiveLowScoreSnapshots,
     findLatestAssistantFloor,
+    shouldRunDirectorUpdate,
     deleteSnapshotsFromFloor,
     pruneOrphanedSnapshots,
     clearAllSnapshots,
@@ -63,7 +64,6 @@ import {
 import {
     buildDirectorContextBundle,
     computeCumulativeBookTelemetry,
-    computeArchitectContextFingerprint,
     findTurnUserMessageBefore,
     loadStRegexEngine,
     DEFAULT_MVU_SUMMARY_MAX_CHARS,
@@ -115,8 +115,11 @@ const UI = edition.ui;
 
 const DEFAULT_SETTINGS = Object.freeze({
     settingsVersion: 1,
+    matchEditedSnapshots: false,
+    responseFormat: 'xml',
     enabled: true,
     autoRunAfterTurn: true,
+    directorUpdateInterval: 1,
     skipFirstMessage: true,
     theme: 'dark', // dark | light
     showFloatingOrb: true,
@@ -217,12 +220,14 @@ let runningAbort = null;
 let architectAbort = null;
 let generationCycleSeq = 0;
 let architectHandledCycleSeq = 0;
-let architectSuppressedCycleSeq = 0;
+// Only the runner can authorize a blueprint for the current generation.
+let approvedBlueprint = null;
 let lastProgressRenderAt = 0;
 let activeGenType = '';
 let pendingTurnNoteToConsume = null;
 let activeChatNoteTask = null;
 let activeStickyNoteTask = null;
+let activeGlobalNoteTask = null;
 let resizeClampBound = false;
 
 function armPendingTurnNote(readerInfo, ctx = getContext()) {
@@ -250,21 +255,24 @@ function consumeTurnNoteToken(token, ctx = getContext(), cfg = getSettings()) {
     return Boolean(consumeTurnReaderNoteIfNeeded({ chatMetadata: ctx?.chatMetadata, settings: cfg, source: token.source })?.consumed);
 }
 
-function clampFloatingEl(el, minW = 60, minH = 60) {
-    if (!el || !el.style.left || el.style.left === 'auto' || !el.style.top || el.style.top === 'auto') return;
-    const curL = Number.parseFloat(el.style.left);
-    const curT = Number.parseFloat(el.style.top);
-    if (!Number.isFinite(curL) || !Number.isFinite(curT)) return;
-    el.style.left = `${Math.max(8, Math.min(window.innerWidth - minW, curL))}px`;
-    el.style.top = `${Math.max(8, Math.min(window.innerHeight - minH, curT))}px`;
+function isDockedPanel(el) {
+    return el !== orbWrapEl && (window.innerWidth <= 640 || window.innerHeight <= 480);
+}
+
+function clampFloatingEl(el) {
+    if (!el || el.classList.contains('is-hidden') || isDockedPanel(el) || !el.style.left || el.style.left === 'auto') return;
+    const rect = el.getBoundingClientRect();
+    el.style.left = `${Math.max(8, Math.min(window.innerWidth - rect.width - 8, rect.left))}px`;
+    el.style.top = `${Math.max(8, Math.min(window.innerHeight - rect.height - 8, rect.top))}px`;
 }
 
 function clampFloatingElementsOnResize() {
-    clampFloatingEl(orbWrapEl, 60, 60);
-    clampFloatingEl(stickyEl, 120, 100);
+    clampFloatingEl(orbWrapEl);
+    clampFloatingEl(stickyEl);
+    clampFloatingEl(logWinEl);
 }
 
-let runtimeState = {
+const initialRuntime = {
     phase: 'idle',
     statusText: '待机中',
     lastError: '',
@@ -274,7 +282,8 @@ let runtimeState = {
     streamProgress: '',
     lastContextStats: null,
 };
-let architectRuntime = {
+let runtimeState = { ...initialRuntime };
+const initialArchitect = {
     phase: 'idle',
     statusText: '未开启',
     lastChars: 0,
@@ -287,6 +296,7 @@ let architectRuntime = {
     streamProgress: '',
 };
 
+let architectRuntime = { ...initialArchitect };
 let spoilerUnlocked = false;
 let modalOpen = false;
 let activeTab = 'overview'; // overview | guide | notes | presets | settings | spoiler
@@ -361,6 +371,7 @@ function buildSanitizedDiagnosticReport(ctx = getContext(), cfg = getSettings())
         switches: {
             enabled: Boolean(cfg.enabled),
             autoRunAfterTurn: Boolean(cfg.autoRunAfterTurn),
+            directorUpdateInterval: normalizeDirectorUpdateInterval(cfg.directorUpdateInterval),
             chapterArchitectEnabled: Boolean(cfg.chapterArchitectEnabled),
             skipFirstMessage: Boolean(cfg.skipFirstMessage),
             stream: Boolean(cfg.stream),
@@ -469,6 +480,8 @@ function getSettings() {
     for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
         if (cfg[k] === undefined) cfg[k] = structuredClone(v);
     }
+    cfg.directorUpdateInterval = normalizeDirectorUpdateInterval(cfg.directorUpdateInterval);
+    cfg.responseFormat = ['xml', 'json', 'json_object'].includes(cfg.responseFormat) ? cfg.responseFormat : 'xml';
     if (!Array.isArray(cfg.apiProfiles) || cfg.apiProfiles.length === 0) {
         cfg.apiProfiles = [createDefaultApiProfile()];
         cfg.activeProfileId = cfg.apiProfiles[0].id;
@@ -571,8 +584,8 @@ function buildLiveSlotPayload(beforeFloorIndex = null, genType = '') {
         : ((t === 'swipe' || t === 'regenerate') && chat.length > 0 && !chat[chat.length - 1]?.is_user ? chat.length - 1 : null);
 
     const preset = getActivePromptPreset(cfg);
-    const snap = ctx.chatMetadata ? resolveActiveSnapshot({ chat, chatMetadata: ctx.chatMetadata, beforeFloorIndex: effectiveBefore }) : null;
-    const recent = ctx.chatMetadata ? resolveRecentTimelineSnapshots({ chat, chatMetadata: ctx.chatMetadata, beforeFloorIndex: effectiveBefore, limit: 8 }) : [];
+    const snap = ctx.chatMetadata ? resolveActiveSnapshot({ chat, chatMetadata: ctx.chatMetadata, beforeFloorIndex: effectiveBefore, matchEditedMessages: cfg.matchEditedSnapshots === true }) : null;
+    const recent = ctx.chatMetadata ? resolveRecentTimelineSnapshots({ chat, chatMetadata: ctx.chatMetadata, beforeFloorIndex: effectiveBefore, limit: 8, matchEditedMessages: cfg.matchEditedSnapshots === true }) : [];
     const consecutiveLowCount = countConsecutiveLowScoreSnapshots(recent);
     const bookTelemetry = computeCumulativeBookTelemetry(chat, {
         beforeFloorIndex: effectiveBefore,
@@ -583,17 +596,11 @@ function buildLiveSlotPayload(beforeFloorIndex = null, genType = '') {
     });
 
     const userTurn = findTurnUserMessageBefore(chat, effectiveBefore, { applyStRegex: cfg.applyStRegex !== false, settings: cfg });
-    const cycleSuppressed = generationCycleSeq > 0 && architectSuppressedCycleSeq === generationCycleSeq;
     let blueprint = null;
-    if (cfg.chapterArchitectEnabled && ctx.chatMetadata && userTurn && !cycleSuppressed) {
-        const expectedContextFingerprint = computeArchitectContextFingerprint({
-            chat,
-            userTurn,
-            activeSnapshot: snap,
-            includeMvu: cfg.includeMvu !== false,
-            mvuMaxChars: Number(cfg.mvuSummaryMaxChars ?? DEFAULT_MVU_SUMMARY_MAX_CHARS),
-        });
-        blueprint = resolveBlueprintForUserMessage(ctx.chatMetadata, userTurn, { expectedContextFingerprint });
+    if (cfg.chapterArchitectEnabled && ctx.chatMetadata && userTurn && approvedBlueprint
+        && (!t || t === 'normal' || t === 'regenerate' || t === 'swipe')) {
+        const candidate = resolveBlueprintForUserMessage(ctx.chatMetadata, userTurn);
+        if (candidate === approvedBlueprint) blueprint = candidate;
     }
 
     const parts = buildDirectorSlotParts(snap, bookTelemetry, {
@@ -648,6 +655,27 @@ function applyExtensionPrompt(beforeFloorIndex = null, genType = '') {
     return built.snap;
 }
 
+function afterLastUser(messages, tailPattern) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i]?.role === 'user') return i + 1;
+    }
+    // For system-only templates keep a configured prefill and any assistant tail together.
+    let tail;
+    if (tailPattern) {
+        try { tail = new RegExp(tailPattern, 'i'); } catch { /* use role boundaries */ }
+    }
+    let end = messages.length;
+    while (end > 0) {
+        const message = messages[end - 1];
+        const content = Array.isArray(message?.content)
+            ? message.content.filter(part => part?.type === 'text').map(part => part.text).join(String.fromCharCode(10))
+            : String(message?.content || '');
+        if (message?.role !== 'assistant' && !(message?.role === 'system' && tail?.test(content))) break;
+        end--;
+    }
+    return end;
+}
+
 function injectPresetSlotIntoPayload(generateData) {
     if (!generateData || !Array.isArray(generateData.messages)) return { replaced: false, fallbackUsed: false, skipped: true };
     if (generateData.dry_run || generateData.dryRun) return { replaced: false, fallbackUsed: false, skipped: true };
@@ -667,8 +695,10 @@ function injectPresetSlotIntoPayload(generateData) {
             alreadyInjected = true;
         }
         if (!slotToken || !text.includes(slotToken)) return text;
+        const [prefix, ...rest] = text.split(slotToken);
+        const insertion = replaced || alreadyInjected ? '' : payloadText;
         replaced = true;
-        return text.split(slotToken).join(payloadText);
+        return prefix + insertion + rest.join('');
     };
 
     for (const msg of generateData.messages) {
@@ -685,16 +715,7 @@ function injectPresetSlotIntoPayload(generateData) {
 
     let fallbackUsed = false;
     if (!replaced && !alreadyInjected && usePresetSlot && payloadText) {
-        const lastIdx = generateData.messages.length - 1;
-        const lastMsg = lastIdx >= 0 ? generateData.messages[lastIdx] : null;
-        const lastText = typeof lastMsg?.content === 'string'
-            ? lastMsg.content
-            : (Array.isArray(lastMsg?.content) ? lastMsg.content.filter(p => p?.type === 'text').map(p => p.text).join('\n') : '');
-        let tailIsPrefill = Boolean(lastMsg && lastMsg.role === 'assistant');
-        if (!tailIsPrefill && lastMsg?.role === 'system' && String(cfg.tailPrefillRegex || '').trim()) {
-            try { tailIsPrefill = new RegExp(cfg.tailPrefillRegex, 'i').test(lastText); } catch { /* ignore */ }
-        }
-        const insertAt = tailIsPrefill ? lastIdx : generateData.messages.length;
+        const insertAt = afterLastUser(generateData.messages, cfg.tailPrefillRegex);
         generateData.messages.splice(insertAt, 0, {
             role: cfg.injectRole === 'user' ? 'user' : 'system',
             content: payloadText,
@@ -706,11 +727,15 @@ function injectPresetSlotIntoPayload(generateData) {
 
 function hideTopToast() {
     if (toastHideTimer) { clearTimeout(toastHideTimer); toastHideTimer = null; }
+    toastActionHandler = null;
     toastEl?.classList.remove('is-visible');
 }
 
 function showTopToast(phase, title, sub = '', { autoHideMs = 0, actionLabel = '', onAction = null } = {}) {
     if (typeof document === 'undefined') return;
+    // A concurrent score update must leave the active skip button available.
+    if (architectAbort && !architectAbort.signal.aborted && toastActionHandler && !onAction
+        && ['running', 'retry'].includes(architectRuntime.phase)) return;
     if (!toastEl) {
         const old = document.getElementById('st-gmdp-toast');
         if (old) old.remove();
@@ -778,6 +803,22 @@ function abortChapterArchitect() {
     return false;
 }
 
+function cancelDirectorWork({ includeStageA = true } = {}) {
+    if (includeStageA && runningAbort) {
+        runningAbort.abort();
+        runningAbort = null;
+        runtimeState = { ...initialRuntime };
+        hideTopToast();
+    }
+    if (abortChapterArchitect()) {
+        architectRuntime = { ...initialArchitect };
+        hideTopToast();
+    }
+    approvedBlueprint = null;
+    architectHandledCycleSeq = generationCycleSeq;
+    if (includeStageA) pendingTurnNoteToConsume = null;
+}
+
 function renderStatusThrottled(force = false) {
     const now = Date.now();
     if (!force && now - lastProgressRenderAt < 300) return false;
@@ -793,6 +834,8 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
     if (!cfg.enabled || !cfg.chapterArchitectEnabled) return null;
     if (Number.isInteger(edition.activeFloor?.(cfg))) return null;
 
+    const requestedType = String(type || activeGenType || 'normal').toLowerCase();
+    if (!['normal', 'regenerate', 'swipe'].includes(requestedType)) return null;
     const cycleAtStart = generationCycleSeq;
     if (cycleAtStart > 0 && architectHandledCycleSeq === cycleAtStart) {
         return { status: 'deduped', reason: 'already_handled_cycle', blueprint: null };
@@ -802,12 +845,13 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
     if (architectAbort) { architectAbort.abort(); architectAbort = null; }
     const ctrl = new AbortController();
     architectAbort = ctrl;
+    approvedBlueprint = null;
+    const chatAtStart = ctx.chatId;
+    const isCurrent = () => architectAbort === ctrl && generationCycleSeq === cycleAtStart
+        && getContext()?.chatId === chatAtStart;
     const skipAction = () => { if (architectAbort === ctrl) ctrl.abort(); };
 
     const readerB = buildReaderNoteXmlForTarget('stageB');
-    if (readerB.xml && readerB.scope === 'turn') {
-        armPendingTurnNote(readerB, ctx);
-    }
 
     try {
         if (edition.beforeRequest && !await edition.beforeRequest({
@@ -824,7 +868,16 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
             signal: ctrl.signal,
             getLiveChatId: () => getContext()?.chatId ?? null,
             expandMacrosFn: text => expandLiveMacros(text, getContext()),
+            onPreparing: ({ userTurn }) => {
+                if (!isCurrent()) return;
+                setArchitectStatus('running', '读取细纲上下文');
+                showTopToast('running', `正在准备细纲 · #${userTurn.floorIndex}楼`, '读取聊天与世界书', {
+                    actionLabel: '跳过直出', onAction: skipAction,
+                });
+            },
             onStart: ({ model, userTurn }) => {
+                if (!isCurrent()) return;
+                if (readerB.xml && readerB.scope === 'turn') armPendingTurnNote(readerB, ctx);
                 runtimeLog.add({
                     stage: 'B', level: 'info', event: 'start', model,
                     summary: `开始精排单章细纲 (#${userTurn.floorIndex}楼 · ${source})`,
@@ -838,7 +891,7 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
                 });
             },
             onProgress: ({ contentChars, reasoningChars }) => {
-                if (architectAbort !== ctrl) return;
+                if (!isCurrent()) return;
                 architectRuntime = {
                     ...architectRuntime,
                     phase: 'running',
@@ -851,7 +904,7 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
                 });
             },
             onRetry: ({ attempt, maxRetries, delayMs, reason }) => {
-                if (architectAbort !== ctrl) return;
+                if (!isCurrent()) return;
                 runtimeLog.add({
                     stage: 'B', level: 'warn', event: 'retry',
                     summary: `细纲重试 ${attempt}/${maxRetries}（${Math.round(delayMs / 1000)}s 后）：${reason}`,
@@ -862,9 +915,10 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
                 });
             },
             onSaved: async (saved, res, bundle) => {
-                if (cycleAtStart > 0 && architectSuppressedCycleSeq === cycleAtStart) architectSuppressedCycleSeq = 0;
+                if (!isCurrent()) return;
                 selectedBlueprintKey = saved.key;
-                await saveChatMeta();
+                approvedBlueprint = saved;
+                void saveChatMeta();
                 runtimeLog.add({
                     stage: 'B', level: 'ok', event: 'success', model: saved.model || '',
                     latencyMs: res.latencyMs, attempts: res.attempts || 1,
@@ -883,7 +937,8 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
                 if (spoilerUnlocked) renderSpoilerArea();
             },
             onSkipped: (notice, reason, failMeta = null) => {
-                if (cycleAtStart > 0) architectSuppressedCycleSeq = cycleAtStart;
+                if (!isCurrent()) return;
+                approvedBlueprint = null;
                 runtimeLog.add({
                     stage: 'B',
                     level: reason === 'aborted' || reason === 'unconfigured' ? 'warn' : 'error',
@@ -901,23 +956,41 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
                 setArchitectStatus('skipped', reason === 'aborted' ? '已跳过' : '自动跳过', {
                     lastError: reason === 'aborted' ? '' : notice, lastBypassReason: reason || 'skipped', lastTriggerSource: source, streamProgress: '',
                 });
-                showTopToast(reason === 'aborted' ? 'ready' : 'error', reason === 'aborted' ? '已跳过单章细纲' : '单章细纲已自动跳过', notice, { autoHideMs: 4500 });
+                showTopToast(reason === 'aborted' ? 'ready' : 'error', reason === 'aborted' ? '已跳过单章细纲' : '单章细纲已自动跳过', notice, reason === 'aborted' ? { autoHideMs: 4500 } : {
+                    autoHideMs: 12000,
+                    actionLabel: '查看日志与排错',
+                    onAction: () => {
+                        hideTopToast();
+                        logErrorsOnly = true;
+                        toggleLogWindow(true);
+                    },
+                });
             },
         });
+        if (!isCurrent()) return null;
         if (result?.status === 'bypassed') {
-            if (cycleAtStart > 0) architectSuppressedCycleSeq = cycleAtStart;
             if (result.reason && result.reason !== 'disabled') {
                 runtimeLog.add({ stage: 'B', level: 'info', event: 'skip', summary: `已旁路单章细纲 (${result.reason})` });
             }
             applyExtensionPrompt(null, type || activeGenType || '');
             setArchitectStatus('bypassed', `已旁路 (${result.reason})`, { lastBypassReason: result.reason, lastTriggerSource: source, streamProgress: '' });
         } else if (result?.status === 'reused' && result.blueprint) {
+            approvedBlueprint = result.blueprint;
+            hideTopToast();
             selectedBlueprintKey = result.blueprint.key;
             runtimeLog.add({ stage: 'B', level: 'ok', event: 'skip', summary: `复用未变细纲 (${result.blueprint.blueprintText.length}字)` });
             applyExtensionPrompt(null, type || activeGenType || '');
             setArchitectStatus('ready', `复用 · ${result.blueprint.blueprintText.length}字`, { lastTriggerSource: `${source}:reused` });
         }
         return result;
+    } catch (error) {
+        if (isCurrent()) {
+            approvedBlueprint = null;
+            const reason = String(error?.message || error);
+            setArchitectStatus('skipped', '自动跳过', { lastError: reason });
+            showTopToast('error', '已跳过单章细纲', reason, { autoHideMs: 4500 });
+        }
+        return null;
     } finally {
         if (architectAbort === ctrl) architectAbort = null;
     }
@@ -934,7 +1007,20 @@ async function handleChatCompletionSettingsReady(generateData) {
         generateData, cfg, generationCycleSeq, architectHandledCycleSeq, activeGenType,
     });
     if (check.run) {
-        await runChapterArchitectOnceForCycle(check.resolvedType, { source: 'settings_ready_fallback' });
+        const chatId = getContext()?.chatId;
+        const cycle = generationCycleSeq;
+        const result = await runChapterArchitectOnceForCycle(check.resolvedType, { source: 'settings_ready_fallback' });
+        if (getContext()?.chatId !== chatId || generationCycleSeq !== cycle) return;
+        // The host assembled these messages before this late hook. Only the new blueprint is missing.
+        if (cfg.enabled && cfg.injectPosition !== 'preset_slot' && result?.blueprint === approvedBlueprint && approvedBlueprint) {
+            const { blueprintXml } = buildLiveSlotPayload(null, check.resolvedType);
+            if (blueprintXml) {
+                generateData.messages.splice(afterLastUser(generateData.messages, cfg.tailPrefillRegex), 0, {
+                    role: cfg.injectRole === 'user' ? 'user' : 'system',
+                    content: expandLiveMacros(blueprintXml),
+                });
+            }
+        }
     }
     return injectPresetSlotIntoPayload(generateData);
 }
@@ -942,6 +1028,9 @@ async function handleChatCompletionSettingsReady(generateData) {
 async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
     const ctx = getContext();
     if (!ctx) return null;
+    activeChatNoteTask?.flush();
+    activeStickyNoteTask?.flush();
+    activeGlobalNoteTask?.flush();
     const cfg = requestSettings(ctx);
     if (mode === 'auto' && Number.isInteger(edition.activeFloor?.(cfg))) return null;
     if (!cfg.enabled && mode === 'auto') return null;
@@ -971,13 +1060,25 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
     runningAbort = ctrl;
 
     const targetChatId = ctx.chatId;
+    const pendingAtStart = pendingTurnNoteToConsume;
     const targetMsg = targetFloor >= 0 ? chat[targetFloor] : null;
     const targetSwipeId = targetMsg ? normalizeSwipeId(targetMsg) : 0;
     const targetFingerprint = targetMsg ? computeMessageFingerprint(targetMsg.mes) : '';
 
+    const staleTarget = () => {
+        if (runningAbort !== ctrl || ctrl.signal.aborted || getContext()?.chatId !== targetChatId) return true;
+        if (effectiveMode === 'genesis') return false;
+        const live = getContext()?.chat?.[targetFloor];
+        if (live && !live.is_user && !live.is_system && normalizeSwipeId(live) === targetSwipeId
+            && computeMessageFingerprint(live.mes) === targetFingerprint) return false;
+        syncTimelineAndPrompt();
+        if (!architectAbort) hideTopToast();
+        return true;
+    };
+
     const beforeFloor = effectiveMode === 'genesis' ? 0 : Math.max(0, targetFloor);
-    const previousSnapshot = resolveActiveSnapshot({ chat, chatMetadata: ctx.chatMetadata || null, beforeFloorIndex: beforeFloor });
-    const recentPrior = resolveRecentTimelineSnapshots({ chat, chatMetadata: ctx.chatMetadata || null, beforeFloorIndex: beforeFloor, limit: 8 });
+    const previousSnapshot = resolveActiveSnapshot({ chat, chatMetadata: ctx.chatMetadata || null, beforeFloorIndex: beforeFloor, matchEditedMessages: cfg.matchEditedSnapshots === true });
+    const recentPrior = resolveRecentTimelineSnapshots({ chat, chatMetadata: ctx.chatMetadata || null, beforeFloorIndex: beforeFloor, limit: 8, matchEditedMessages: cfg.matchEditedSnapshots === true });
     const priorLowStreak = countConsecutiveLowScoreSnapshots(recentPrior);
 
     const floorTag = `#${targetFloor >= 0 ? targetFloor : 0}楼`;
@@ -1009,6 +1110,7 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
             readerFeedbackXml: readerA.xml,
             bookScaleHeader: preset?.wrappers?.bookScaleHeader || '',
         });
+        if (staleTarget()) return null;
         bundle.consecutiveLowCount = priorLowStreak;
         runtimeState.lastContextStats = bundle.stats || null;
 
@@ -1019,6 +1121,7 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
 
         const apiCfg = {
             ...profile,
+            responseFormat: cfg.responseFormat || 'xml',
             temperature: cfg.temperature,
             maxTokens: cfg.maxTokens,
             timeoutSec: cfg.timeoutSec,
@@ -1041,8 +1144,9 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
                 lenient: Boolean(cfg.lenientParsing),
                 finishReason: meta?.finishReason || '',
                 maxTokens: meta?.maxTokens ?? cfg.maxTokens,
+                responseFormat: cfg.responseFormat,
             }),
-            onBuildRetryMessages: (baseMsgs, err, attempt) => appendValidationRetryFeedback(baseMsgs, err?.issues || [err?.message], attempt),
+            onBuildRetryMessages: (baseMsgs, err, attempt) => appendValidationRetryFeedback(baseMsgs, err?.issues || [err?.message], attempt, cfg.responseFormat),
             signal: ctrl.signal,
             getRequestHeaders: ctx.getRequestHeaders,
             onProgress: ({ contentChars, reasoningChars }) => {
@@ -1063,7 +1167,7 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
         });
 
         const endCtx = getContext();
-        if (runningAbort !== ctrl || endCtx?.chatId !== targetChatId) return null;
+        if (staleTarget()) return null;
 
         const saved = saveSnapshot(endCtx.chatMetadata, {
             floorIndex: effectiveMode === 'genesis' ? 0 : targetFloor,
@@ -1082,8 +1186,8 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
         });
 
         const consumedA = consumeTurnNoteToken(readerAToken, endCtx, cfg);
-        const pendingToken = pendingTurnNoteToConsume;
-        pendingTurnNoteToConsume = null;
+        const pendingToken = pendingTurnNoteToConsume === pendingAtStart ? pendingAtStart : null;
+        if (pendingToken) pendingTurnNoteToConsume = null;
         const consumedPending = !consumedA && consumeTurnNoteToken(pendingToken, endCtx, cfg);
         if (consumedA || consumedPending) {
             saveSettings();
@@ -1095,6 +1199,7 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
         runtimeState.lastLatencyMs = res.latencyMs;
         runtimeState.lastAttempts = res.attempts;
         await saveChatMeta();
+        if (staleTarget()) return null;
         applyExtensionPrompt(null);
 
         const verdictLabel = VERDICT_LABELS[saved.verdict] || saved.verdict;
@@ -1112,8 +1217,8 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
         if (spoilerUnlocked) renderSpoilerArea();
         return saved;
     } catch (err) {
-        if (runningAbort !== ctrl) return null;
-        pendingTurnNoteToConsume = null;
+        if (staleTarget()) return null;
+        if (pendingTurnNoteToConsume === pendingAtStart) pendingTurnNoteToConsume = null;
         const msg = err?.message || String(err);
         if (msg.includes('已取消')) { setStatus('idle', '已取消'); hideTopToast(); return null; }
         const failureInfo = {
@@ -1144,7 +1249,15 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
             issues: failureInfo.issues,
         });
         setStatus('error', '推演失败（保留旧快照）', { error: msg });
-        showTopToast('error', '追更总编推演失败', String(msg).slice(0, 72), { autoHideMs: 7000 });
+        showTopToast('error', '追更总编推演失败', String(msg).slice(0, 72), {
+            autoHideMs: 12000,
+            actionLabel: '查看日志与排错',
+            onAction: () => {
+                hideTopToast();
+                logErrorsOnly = true;
+                toggleLogWindow(true);
+            },
+        });
         return null;
     } finally {
         if (runningAbort === ctrl) runningAbort = null;
@@ -1182,8 +1295,7 @@ function applyThemeClass() {
 function toggleButton(id, label, icon, checked = false) {
     return `<button type="button" id="${UI}-${id}" class="st-gmdp-toggle" role="switch"
         aria-label="${escapeHtml(label)}" aria-checked="${Boolean(checked)}">
-        <i aria-hidden="true" class="fa-solid fa-${icon}"></i><span>${escapeHtml(label)}</span>
-        <span class="st-gmdp-toggle-state" aria-hidden="true"></span></button>`;
+        <span class="st-gmdp-switch-track" aria-hidden="true"></span><span>${escapeHtml(label)}</span></button>`;
 }
 
 function showToggle(button, value) {
@@ -1202,8 +1314,8 @@ function renderOverviewAndOrb() {
     const ctx = getContext();
     const cfg = getSettings();
     const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
-    const active = ctx?.chatMetadata ? resolveActiveSnapshot({ chat, chatMetadata: ctx.chatMetadata }) : null;
-    const recent = ctx?.chatMetadata ? resolveRecentTimelineSnapshots({ chat, chatMetadata: ctx.chatMetadata, limit: 8 }) : [];
+    const active = ctx?.chatMetadata ? resolveActiveSnapshot({ chat, chatMetadata: ctx.chatMetadata, matchEditedMessages: cfg.matchEditedSnapshots === true }) : null;
+    const recent = ctx?.chatMetadata ? resolveRecentTimelineSnapshots({ chat, chatMetadata: ctx.chatMetadata, limit: 8, matchEditedMessages: cfg.matchEditedSnapshots === true }) : [];
     const trend = [...recent].reverse();
     const lowStreak = countConsecutiveLowScoreSnapshots(recent);
     const tier = scoreTier(active?.appealScore ?? null);
@@ -1485,7 +1597,7 @@ function renderOverviewAndOrb() {
     renderUpdateBanner();
 }
 
-function renderReaderNoteViews() {
+function renderReaderNoteViews(force = false) {
     const ctx = getContext();
     const cfg = getSettings();
     const chatNote = getChatReaderNote(ctx?.chatMetadata);
@@ -1500,14 +1612,14 @@ function renderReaderNoteViews() {
         const titleEl = stickyEl.querySelector('#st-gmdp-sticky-title-text');
         const rib = stickyEl.querySelector('#st-gmdp-sticky-ribbon');
         showToggle(en, chatNote.enabled);
-        if (ta && document.activeElement !== ta) ta.value = chatNote.content;
+        if (ta && (force || document.activeElement !== ta)) ta.value = chatNote.content;
         if (cnt) cnt.textContent = `${chatNote.content.trim().length} 字`;
-        if (titleEl) titleEl.textContent = isHigh ? '编辑指令（高权重）' : '读者便签（低权重）';
+            if (titleEl) titleEl.textContent = isHigh ? '编辑模式 · 指定后续方向' : '读者模式 · 评论和建议';
         if (rib) {
             rib.classList.toggle('is-high', isHigh);
             rib.textContent = isHigh
-                ? '编辑部硬性方向 · 优先落实（仍顾自然因果）'
-                : '仅作评论区参考 · 作家自由采纳或忽略';
+                    ? '编辑模式：指定后续方向，导演优先纳入规划，并衔接事实与因果。'
+                    : '读者模式：反馈不满、后续期待、角色建议或前文问题；作者会参考并按剧情决定怎么处理。';
         }
         stickyEl.classList.toggle('is-high-weight', isHigh);
         stickyEl.querySelectorAll('[data-sticky-scope]').forEach(btn => {
@@ -1521,6 +1633,7 @@ function renderReaderNoteViews() {
         stickyEl.classList.toggle('is-hidden', !cfg.stickyOpen);
     };
     syncSticky();
+    clampFloatingEl(stickyEl);
 
     if (!modalRootEl) return;
     const isChatHigh = chatNote.weight === 'high';
@@ -1530,13 +1643,13 @@ function renderReaderNoteViews() {
     const mainRib = modalRootEl.querySelector('#st-gmdp-note-ribbon');
     const prevTitle = modalRootEl.querySelector('#st-gmdp-note-preview-title');
     showToggle(ce, chatNote.enabled);
-    if (ct && document.activeElement !== ct) ct.value = chatNote.content;
+    if (ct && (force || document.activeElement !== ct)) ct.value = chatNote.content;
     if (cc) cc.textContent = `${chatNote.content.trim().length} 字`;
     if (mainRib) {
         mainRib.classList.toggle('is-high', isChatHigh);
         mainRib.innerHTML = isChatHigh
-            ? '<i class="fa-solid fa-gavel"></i><span><strong>高权重 · 编辑部硬性方向指令</strong>：模型必须优先朝该方向推进与调整基调，不得忽略；落地时仍会尊重既有硬事实与自然因果过渡。</span>'
-            : '<i class="fa-solid fa-feather"></i><span><strong>低权重 · 仅作参考 · 作家可自由采纳或忽略</strong>：模型会把这里理解为连载评论区里读者的随口许愿、偏好或吐槽，只在自然契合因果与人设时吸纳。</span>';
+            ? '<i class="fa-solid fa-gavel"></i><span><strong>编辑模式：指定后续方向</strong>。明确写出希望安排或调整的内容，导演会优先纳入后续规划；实际落笔仍会衔接既有事实、人物动机和因果。</span>'
+            : '<i class="fa-solid fa-feather"></i><span><strong>读者模式：评论和提建议</strong>。可反馈哪里不满、后续想看什么、希望增加什么角色或补好前文；作者会参考，也可结合剧情节奏决定如何处理。</span>';
     }
     modalRootEl.querySelectorAll('[data-note-scope]').forEach(btn => {
         btn.classList.toggle('is-active', btn.dataset.noteScope === chatNote.scope);
@@ -1958,7 +2071,7 @@ function downloadFile(filename, content, mime = 'application/json') {
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function exportSafeSettingsJson(cfg) {
@@ -1980,6 +2093,11 @@ function setActiveTab(tab) {
     modalRootEl.querySelectorAll('.st-gmdp-pane').forEach(p => p.classList.toggle('is-active', p.dataset.pane === tab));
     const stage = modalRootEl.querySelector('.st-gmdp-stage');
     if (stage) stage.scrollTop = 0;
+    const rail = modalRootEl.querySelector('.st-gmdp-rail');
+    const selected = rail?.querySelector('.is-active');
+    if (selected && rail.scrollWidth > rail.clientWidth) {
+        rail.scrollLeft += selected.getBoundingClientRect().left - rail.getBoundingClientRect().left - 10;
+    }
     if (tab === 'overview') renderOverviewAndOrb();
     if (tab === 'notes') renderReaderNoteViews();
     if (tab === 'presets') renderPresetsPane();
@@ -2097,6 +2215,9 @@ function openModal(tab = 'overview') {
 
 function closeModal() {
     if (!modalRootEl) return;
+    activeChatNoteTask?.flush();
+    activeGlobalNoteTask?.flush();
+    document.getElementById('st-gmdp-confirm-backdrop')?.remove();
     modalOpen = false;
     modalRootEl.classList.add('is-hidden');
     lockSpoilers();
@@ -2208,24 +2329,7 @@ function mountLogWindow() {
     el.querySelector('#st-gmdp-log-copy-full')?.addEventListener('click', () => void copyText(runtimeLog.formatFullLocalText(), '已复制完整日志（本地排查）', '包含 rawPreview，发群前请自查'));
 
     // Drag support for desktop
-    const head = el.querySelector('#st-gmdp-log-drag');
-    let dragState = null;
-    head?.addEventListener('pointerdown', e => {
-        if (e.target.closest('button')) return;
-        const rect = el.getBoundingClientRect();
-        dragState = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
-        head.setPointerCapture?.(e.pointerId);
-    });
-    head?.addEventListener('pointermove', e => {
-        if (!dragState) return;
-        el.style.left = `${Math.max(8, Math.min(window.innerWidth - 160, e.clientX - dragState.dx))}px`;
-        el.style.top = `${Math.max(8, Math.min(window.innerHeight - 100, e.clientY - dragState.dy))}px`;
-        el.style.right = 'auto';
-        el.style.bottom = 'auto';
-    });
-    head?.addEventListener('pointerup', () => { dragState = null; });
-    head?.addEventListener('pointercancel', () => { dragState = null; });
-
+    makeDraggable(el, el.querySelector('#st-gmdp-log-drag'));
     runtimeLog.subscribe(() => renderLogWindow());
     applyThemeClass();
 }
@@ -2235,6 +2339,7 @@ function toggleLogWindow(forceOpen = null) {
     if (!logWinEl) mountLogWindow();
     applyThemeClass();
     renderLogWindow();
+    clampFloatingEl(logWinEl);
 }
 
 function buildApiProfileOptions(cfg, selectedId) {
@@ -2553,7 +2658,7 @@ function mountFloatingModal() {
                                 </div>
                                 <div class="st-gmdp-guide-item">
                                     <h5><i class="fa-regular fa-note-sticky" style="color:var(--gmdp-accent);"></i> 读者便签 / 编辑指令（双权重）</h5>
-                                    <p><strong>低权重（读者建议）</strong>：像评论区随口许愿，模型觉得自然才采纳。<strong>高权重（编辑指令）</strong>：明确要求接下来的剧情往这个方向偏，模型必须优先落实（仍会顾及硬事实与自然因果）。<strong>「本轮」</strong>发完自动关，<strong>「持续」</strong>一直生效。</p>
+                                    <p><strong>读者模式（低权重）</strong>就像在小说作者的评论区留言：可以说你对当前剧情哪里不满、希望后续怎么走、想看哪类情节或新配角，也可以点评前面哪段没写好。作者会参考，但可因节奏、人物和因果选择采纳、改写或暂缓。<strong>编辑模式（高权重）</strong>相当于直接给作者下方向要求：明确写出希望必须出现或调整的内容，导演会优先安排进后续大纲；具体写法仍要接上既有事实和合理因果。<strong>「本轮」</strong>只附给下一次对应请求，<strong>「持续」</strong>会继续附注，直到你关闭或修改。</p>
                                 </div>
                                 <div class="st-gmdp-guide-item">
                                     <h5><i class="fa-solid fa-scroll" style="color:var(--gmdp-accent);"></i> 3 套完整风味预设 + 模块化编辑器</h5>
@@ -2582,7 +2687,15 @@ function mountFloatingModal() {
                                 </details>
                                 <details>
                                     <summary>我自己改了提示词，结果总报校验失败 / 重试怎么办？</summary>
-                                    <p>打开「接口与高级」，勾选 <strong>「宽松解析模式」</strong>。即使删改了 <code>[1.]~[6.]</code> 或 XML 标签也能正常保存与注入；同时可在「提示词预设」页顶部的契约徽章里查看哪些必需标签缺失。</p>
+                                    <p>先点报错浮层里的<strong>「查看日志与排错」</strong>，看 Stage A/B 的输出字数、结束原因和解析问题；展开“原始返回片段”确认模型有没有输出标签/JSON。如果模型有内容但格式不合，再到「接口与高级 → 导演输出格式」依次尝试 <strong>JSON</strong>（只在提示词中要求 JSON）或 <strong>JSON Object</strong>（在接口请求体强制 JSON，要求服务端支持）。自定义预设标签后，再考虑开启<strong>宽松解析模式</strong>；它放宽字段完整性校验，不会让完全不同的格式自动变成可识别字段。仍失败时复制脱敏日志用于反馈。</p>
+                                </details>
+                                <details>
+                                    <summary>日志里“输出=0字”或没有原始返回，说明什么？</summary>
+                                    <p>通常是接口没有返回可解析的正文内容，或者只返回了思考/错误信息。先核对接口连接、模型名、请求错误和结束原因；切换解析模式只解决“有内容但封套不匹配”，不会补出模型没有返回的正文。若有原始返回片段但看不到任何协议字段，检查提示词预设是否保留该模式要求的 XML/JSON 结构，再尝试 JSON 或 JSON Object。</p>
+                                </details>
+                                <details>
+                                    <summary>XML、JSON、JSON Object 有什么区别？该怎么试？</summary>
+                                    <p><strong>XML（默认）</strong>靠协议标签分栏；<strong>JSON</strong>通过提示词要求模型返回 JSON，适合标签总漏、模型更擅长结构化输出时试用；<strong>JSON Object</strong>还会向兼容接口发送 <code>response_format: { type: "json_object" }</code>，约束更强，但服务端不支持时可能直接报 API 参数错误。出错时先看日志，再一次切换一种模式重试；如果日志显示 HTTP 参数不支持，就退回 JSON 或 XML。</p>
                                 </details>
                                 <details>
                                     <summary>遇到报错想来 Discord 反馈，怎么提供信息不泄露 Key 和聊天？</summary>
@@ -2606,12 +2719,19 @@ function mountFloatingModal() {
                                     </thead>
                                     <tbody>
                                         <tr><td colspan="3" class="st-gmdp-glossary-cat">一、API 连接与注入位置</td></tr>
+                                        <tr><td><strong>API 配置 / 配置名称</strong></td><td>一组可重复使用的连接信息；Stage A 选择此配置，Stage B 默认沿用，也可在下方单独指定另一组。</td><td>多模型或多服务商时分别建配置</td></tr>
+                                        <tr><td><strong>API Base URL / API Key / 模型名称</strong></td><td>分别是接口地址、鉴权密钥和服务商要求的模型 ID。Base URL 通常以 <code>/v1</code> 结尾；模型列表拉取失败时可直接手填。</td><td>按服务商文档填写</td></tr>
+                                        <tr><td><strong>请求通道：后端代理 / 浏览器直连</strong></td><td>后端代理由酒馆服务器代发，通常更少遇到浏览器跨域问题；浏览器直连由页面直接访问服务商，适用于必须带自定义请求头等情况。代理模式的“拉取模型”不转发自定义请求头。</td><td>默认后端代理；按接口要求切换</td></tr>
                                         <tr><td><strong>reasoning_effort</strong></td><td>控制支持“深度思考”的模型想多久。很多普通中转站/模型不支持这个参数，乱开会直接报错。</td><td>默认 <code>off</code>（最稳）</td></tr>
+                                        <tr><td><strong>温度 / 最大输出 / 超时</strong></td><td>温度影响输出随机度；最大输出限制单次回包长度；超时是请求最多等待时间。日志出现 <code>finish_reason=length</code> 时优先检查最大输出。</td><td>先用默认值；截断时再调大输出上限</td></tr>
+                                        <tr><td><strong>自动重试次数</strong></td><td>暂时性失败或解析校验失败时，最多重新请求的次数。重试仍失败可在日志看每次原因；重试会消耗额外 API 额度。</td><td>默认值即可；费用敏感可设为 0</td></tr>
+                                        <tr><td><strong>额外请求头 / 额外请求体 JSON</strong></td><td>给特殊服务商追加自定义 Header 或请求参数，必须是 JSON 对象。用来填写服务商文档明确要求的字段；重复设置核心参数可能覆盖默认行为。</td><td>普通接口留空；先确认字段名</td></tr>
                                         <tr><td><strong>IN_CHAT 深度 / 注入角色</strong></td><td>把导演笔记插在聊天记录倒数第几条前面（<code>1</code> = 最新消息之前，最省缓存也不干扰尾部）。<code>user</code> 角色仅用于拒收 system 消息的特殊反代。</td><td>默认 <code>in_chat / 1 / system</code></td></tr>
-                                        <tr><td><strong>预设占位符 / 尾锁正则</strong></td><td>只有把注入位置改成 <code>preset_slot</code> 时才用到：把导演内容塞进预设里的指定占位符。尾锁正则用来避开预设末尾的 assistant 预填充句。</td><td>新手跳过，留默认</td></tr>
+                                        <tr><td><strong>预设占位符 / 尾锁正则</strong></td><td>只有把注入位置改成 <code>preset_slot</code> 时才用到：把导演内容塞进预设里的指定占位符。默认插在最后一条用户消息之后；没有用户消息时，尾锁正则可识别末尾的系统预填充句。</td><td>新手跳过，留默认</td></tr>
                                         <tr><td><strong>上轮长评注入策略</strong></td><td>决定上一轮 <code>&lt;director_audit&gt;</code> 长评发不发给主模型和 Stage B：<strong>自动红警</strong>仅低分发 1~3 条；<strong>每轮始终发送</strong>发完整 1~5 条（高分发中性摘要不吓模型）；<strong>从不发送</strong>省 Token。</td><td>大众选 <code>自动红警</code>；想每轮精准纠偏选 <code>始终发送</code></td></tr>
 
                                         <tr><td colspan="3" class="st-gmdp-glossary-cat">二、上下文读取与文本清洗（喂给导演什么材料）</td></tr>
+                                        <tr><td><strong>读取历史楼层数</strong></td><td>限制导演回看多少条聊天消息来判断当前剧情。过少容易丢近期线索，过多会增加上下文长度与 Token 消耗。</td><td>默认值；长篇按需要增加</td></tr>
                                         <tr><td><strong>读角色卡 / 读用户人设</strong></td><td>把当前<strong>角色卡设定</strong>和你在酒馆左上角填的 <strong>Persona（你的个人角色档案，不是账号名）</strong> 发给导演，让导演知道“你是谁、什么性格底色”，防止把剧情编 OOC。</td><td>默认都勾上</td></tr>
                                         <tr><td><strong>读角色绑定世界书 / 编译 EJS</strong></td><td>自动读取角色卡绑定的蓝灯/绿灯世界书（含 1 跳递归）。如果装了 ST-Prompt-Template 插件会只读编译 EJS，没装则自动跳过不报错。</td><td>默认都勾上</td></tr>
                                         <tr><td><strong>跳过 [mvu_update] / 读 stat_data</strong></td><td>很多扩展卡里会塞给变量更新用的长说明（<code>[mvu_update]</code>）和状态 JSON（<code>stat_data</code>）。跳过说明省 Token，读取裁剪后的状态能让导演知道当前道具/关系/进度。</td><td>默认都勾上；纯聊天卡无影响</td></tr>
@@ -2621,14 +2741,19 @@ function mountFloatingModal() {
                                         <tr><td><strong>细纲理想下限 / 上限字数</strong></td><td>只用于 Stage B 体检栏提示“细纲是不是太短或太啰嗦”，不会强行截断模型输出。</td><td>默认 <code>400 / 1400</code></td></tr>
 
                                         <tr><td colspan="3" class="st-gmdp-glossary-cat">三、导演输出体检（仅检查导演自己写的笔记，绝不改你的聊天正文！）</td></tr>
-                                        <tr><td><strong>宽松解析模式</strong></td><td>你在「提示词预设」里大幅删改了 XML 标签或栏目标题时，勾选它可以避免插件反复报“标签缺失”并自动保存。</td><td>改预设后报错再勾</td></tr>
+                                        <tr><td><strong>导演输出格式</strong></td><td><strong>XML</strong>按标签拆分；<strong>JSON</strong>通过提示词要求模型返回 JSON；<strong>JSON Object</strong>额外在 API 请求体声明 <code>response_format</code>，只有服务端支持时才可用。</td><td>XML 默认；解析结构不稳定时按日志尝试 JSON</td></tr>
+                                        <tr><td><strong>宽松解析模式</strong></td><td>预设自定义了栏目名或可选字段时，放宽部分完整性校验；仍要求输出包含插件能识别的主要内容字段，不能修复空回复或任意新格式。</td><td>改预设后按日志判断再开</td></tr>
                                         <tr><td><strong>体检：禁戏外词（玩家/&lt;input&gt;）</strong></td><td>如果导演在后台笔记里写“玩家”“&lt;input&gt;”“回合指令”这种打破第四面墙的话，就在体检栏提示（并要求重试）。<strong>注意：它不会删改你发的任何消息！</strong></td><td>默认关，追求极致沉浸再勾</td></tr>
                                         <tr><td><strong>体检：禁面板词（HP/MP/Lv）</strong></td><td>提醒导演别在文学化笔记里堆 <code>HP:100</code>、<code>Lv.5</code> 这类网游数值词。</td><td>默认关，纯小说向可勾</td></tr>
                                         <tr><td><strong>体检：禁裸“主角”</strong></td><td>提醒导演别写“主角接下来去……”这种出戏词，改叫角色本名或 <code>{{user}}</code>。</td><td>默认关，按口味勾</td></tr>
                                         <tr><td><strong>开启中文读感遥测</strong></td><td>用本地规则统计中文正文的短拍占比、对白密度、感叹号、跑腿词等，喂给导演辅助打分。英文卡或纯抒情散文建议关闭。</td><td>默认关，中文长篇可勾</td></tr>
 
                                         <tr><td colspan="3" class="st-gmdp-glossary-cat">四、Stage B 跳过与运行开关</td></tr>
+                                        <tr><td><strong>Stage B API 配置 / 覆盖模型 / 思考强度</strong></td><td>可让发包前细纲使用独立服务商或模型；留空/继承时使用上方主配置。</td><td>新手保持继承</td></tr>
+                                        <tr><td><strong>Stage B 重抽 / 复用策略</strong></td><td>重新生成或切 Swipe 时，智能复用会在输入、上下文、预设都没变时复用细纲；总是重抽每次重新请求；总是复用沿用已有细纲。</td><td>推荐智能复用</td></tr>
+                                        <tr><td><strong>Stage A 导演笔记更新频率</strong></td><td>控制定稿多少个助手回合后自动更新一次宏观导演笔记；手动推演不受影响，Stage B 仍按每次发包生成或复用细纲。</td><td>默认每回合；想省 Token 可调长</td></tr>
                                         <tr><td><strong>战斗开始/结束正则 &amp; 场外讨论变量名</strong></td><td>如果你玩带战斗回合或场外聊天模式的特殊卡，填上对应的开始/结束正则或变量名，命中时 Stage B 会自动跳过不添乱。</td><td>普通卡留空</td></tr>
+                                        <tr><td><strong>日志 / 脱敏诊断 / 配置备份</strong></td><td>运行日志保留最近请求、结束原因、校验问题和有限原始片段；完整日志只留本地排查，可能含模型返回内容。脱敏诊断会去掉密钥、请求头和剧情原文，适合分享问题。</td><td>先查看日志；对外只发脱敏内容</td></tr>
                                         <tr><td><strong>SSE 流式 / 跳过首楼 / 显示悬浮球</strong></td><td>「流式」可实时看推演进度；「跳过首楼」避免把开场白当成第 1 章打分；「显示悬浮球」隐藏后仍可从顶部扩展菜单打开。</td><td>默认全勾</td></tr>
                                     </tbody>
                                 </table>
@@ -2647,14 +2772,14 @@ function mountFloatingModal() {
                             </div>
                             <div class="st-gmdp-lowweight-ribbon" id="st-gmdp-note-ribbon">
                                 <i class="fa-solid fa-feather"></i>
-                                <span><strong>低权重 · 仅作参考 · 作家可自由采纳或忽略</strong>：模型会把这里理解为连载评论区里读者的随口许愿、偏好或吐槽，只在自然契合因果与人设时吸纳。</span>
+                                <span><strong>读者模式：评论和提建议</strong>。可写“这段推进太慢，希望下回合多一点角色互动”“想看一个立场复杂的新配角”“前面某处处理得不够好，后面希望补足”。作者会参考你的意见，但可按人物动机、剧情节奏和因果决定怎么处理。</span>
                             </div>
                             <div class="st-gmdp-card-head">
                                 ${toggleButton('note-enable', '本聊便签', 'note-sticky')}
                                 <div class="st-gmdp-btn-row">
                                     <div class="st-gmdp-segmented" title="切换指令权重模式">
-                                        <button type="button" class="st-gmdp-seg-btn" data-note-weight="low">低权重 · 读者建议</button>
-                                        <button type="button" class="st-gmdp-seg-btn" data-note-weight="high">高权重 · 编辑指令</button>
+                                        <button type="button" class="st-gmdp-seg-btn" data-note-weight="low">读者模式 · 评论建议</button>
+                                        <button type="button" class="st-gmdp-seg-btn" data-note-weight="high">编辑模式 · 指定方向</button>
                                     </div>
                                     <div class="st-gmdp-segmented" title="切换生效轮次">
                                         <button type="button" class="st-gmdp-seg-btn" data-note-scope="turn">仅本轮</button>
@@ -2662,7 +2787,8 @@ function mountFloatingModal() {
                                     </div>
                                 </div>
                             </div>
-                            <textarea class="st-gmdp-textarea" id="st-gmdp-note-text" style="min-height:130px;" placeholder="例如：接下来想多看一点轻松日常和角色之间的拌嘴；少点连续阴沉追查；刚才那场对手戏很带感……"></textarea>
+                            <textarea class="st-gmdp-textarea" id="st-gmdp-note-text" style="min-height:130px;" placeholder="读者模式：这段哪里不满、后续想看什么、想加什么配角、前文哪里希望补好。编辑模式：明确写出要求后续优先安排的剧情方向或调整项。"></textarea>
+                            <div class="st-gmdp-hint" style="margin-top:6px;">读者模式表达期待，作者可结合剧情决定是否采纳；编辑模式明确指定方向，导演会优先写入后续规划。两种模式都按当前聊天单独保存。</div>
                             <div class="st-gmdp-card-head">
                                 <span id="st-gmdp-note-count" style="font-size:11.5px;color:var(--gmdp-ink-dim);">0 字</span>
                                 <div class="st-gmdp-btn-row">
@@ -2671,18 +2797,19 @@ function mountFloatingModal() {
                             </div>
                             <div class="st-gmdp-divider"></div>
                             <div class="st-gmdp-check-row">
-                                <label><input type="checkbox" id="st-gmdp-note-to-a" ${cfg.readerNoteToStageA !== false ? 'checked' : ''} /> 附注给 Stage A 宏观导演（推荐）</label>
-                                <label><input type="checkbox" id="st-gmdp-note-to-b" ${cfg.readerNoteToStageB !== false ? 'checked' : ''} /> 附注给 Stage B 单章细纲（推荐）</label>
+                                <label title="负责后续连载方向和长期节奏规划"><input type="checkbox" id="st-gmdp-note-to-a" ${cfg.readerNoteToStageA !== false ? 'checked' : ''} /> 发给大纲（Stage A）</label>
+                                <label title="负责当前这次生成前的单章安排"><input type="checkbox" id="st-gmdp-note-to-b" ${cfg.readerNoteToStageB !== false ? 'checked' : ''} /> 发给细纲（Stage B）</label>
                                 <label><input type="checkbox" id="st-gmdp-note-to-main" ${cfg.readerNoteToMain ? 'checked' : ''} /> 同时附注给主模型（默认关，防权重叠加过高）</label>
                             </div>
+                            <div class="st-gmdp-hint" style="margin-top:6px;">大纲和细纲可独立勾选：只勾大纲、只勾细纲，或两者都勾。读者模式传给细纲时仍表示长期兴趣，不要求本章立刻演完；主模型直收为额外选项。</div>
                         </div>
 
                         <div class="st-gmdp-card">
                             <div class="st-gmdp-card-head">
                                 <span class="st-gmdp-card-title">全局默认偏好（仅在本聊未开启便签时兜底）</span>
                                 <div class="st-gmdp-segmented">
-                                    <button type="button" class="st-gmdp-seg-btn" data-gnote-weight="low">低权重 · 读者</button>
-                                    <button type="button" class="st-gmdp-seg-btn" data-gnote-weight="high">高权重 · 编辑</button>
+                                    <button type="button" class="st-gmdp-seg-btn" data-gnote-weight="low">读者模式</button>
+                                    <button type="button" class="st-gmdp-seg-btn" data-gnote-weight="high">编辑模式</button>
                                 </div>
                             </div>
                             ${toggleButton('gnote-enable', '全局默认便签', 'globe')}
@@ -2798,6 +2925,15 @@ function mountFloatingModal() {
                                     <input type="number" id="st-gmdp-turns" min="1" max="50" value="${cfg.historyTurns}" />
                                 </div>
                                 <div class="st-gmdp-field">
+                                    <label>导演回复格式（Stage A 与 B 共用）</label>
+                                    <select id="st-gmdp-response-format">
+                                        <option value="xml" ${cfg.responseFormat === 'xml' ? 'selected' : ''}>XML 标签（默认）</option>
+                                        <option value="json" ${cfg.responseFormat === 'json' ? 'selected' : ''}>JSON（提示模型输出，兼容面广）</option>
+                                        <option value="json_object" ${cfg.responseFormat === 'json_object' ? 'selected' : ''}>JSON Object（接口强制合法 JSON，需服务端支持）</option>
+                                    </select>
+                                    <div class="st-gmdp-hint">JSON 只改变回包外壳，内部导演正文和细纲仍保留原有栏位检查。若接口不支持 JSON Object，选「JSON」即可。</div>
+                                </div>
+                                <div class="st-gmdp-field">
                                     <label>额外请求头 JSON（可选）</label>
                                     <input type="text" id="st-gmdp-extra-headers" value="${escapeHtml(prof.extraHeadersJson || '')}" placeholder='{"X-Custom":"1"}' />
                                 </div>
@@ -2872,7 +3008,7 @@ function mountFloatingModal() {
                                     </div>
                                     <div class="st-gmdp-field st-gmdp-field-full">
                                         <label>自定义尾锁识别正则（可选，防止占位符兜底误插在 prefill 后）</label>
-                                        <input type="text" id="st-gmdp-tail-re" value="${escapeHtml(cfg.tailPrefillRegex || '')}" placeholder="留空仅避开 assistant 尾消息" />
+                                        <input type="text" id="st-gmdp-tail-re" value="${escapeHtml(cfg.tailPrefillRegex || '')}" placeholder="无用户消息时可指定系统尾锁" />
                                     </div>
                                 </div>
                                 <div class="st-gmdp-divider"></div>
@@ -2968,6 +3104,7 @@ function mountFloatingModal() {
                                         <label title="检测导演笔记里是否误写了 HP/MP/SP/EXP/Lv 等游戏面板数值词"><input type="checkbox" id="st-gmdp-chk-panel" ${cfg.blockPanelStats ? 'checked' : ''} /> 禁面板数值词（HP/MP/Lv）</label>
                                         <label title="检测导演笔记里是否打破第四面墙写出“玩家 / <input> / 回合指令”，不会删改你的输入"><input type="checkbox" id="st-gmdp-chk-offscreen" ${cfg.blockOffscreenWords ? 'checked' : ''} /> 禁打破第四面墙（“玩家”/&lt;input&gt;）</label>
                                         <label title="提醒导演改用角色本名或 {{user}} 称呼你，不要直接写裸“主角”二字"><input type="checkbox" id="st-gmdp-chk-protag" ${cfg.blockBareProtag ? 'checked' : ''} /> 禁裸写“主角”（改叫本名或 {{user}}）</label>
+                                        <label title="默认保留已编辑章节原来的评分与趋势；开启后，只有正文与评分时一致的章节才参与当前评分和后续走势"><input type="checkbox" id="st-gmdp-match-edited" ${cfg.matchEditedSnapshots ? 'checked' : ''} /> 严格匹配编辑后的正文（默认关闭）</label>
                                         <label title="用本地规则统计中文对话比例、感叹号、跑腿词等读感数据给导演参考；英文卡建议关闭"><input type="checkbox" id="st-gmdp-telemetry" ${cfg.enableProseTelemetry ? 'checked' : ''} /> 中文读感遥测（英文卡建议关）</label>
                                     </div>
                                 </div>
@@ -3001,6 +3138,16 @@ function mountFloatingModal() {
                                 </div>
                                 <div class="st-gmdp-check-group">
                                     <div class="st-gmdp-check-group-title">③ 运行与界面开关</div>
+                                    <div class="st-gmdp-field" style="max-width:260px;margin:4px 0 8px;">
+                                        <label title="仅控制 Stage A 导演笔记的自动更新频率；手动推演不受影响，Stage B 仍按每次发包生成或复用细纲">导演笔记更新频率</label>
+                                        <select id="st-gmdp-director-interval">
+                                            <option value="1" ${cfg.directorUpdateInterval === 1 ? 'selected' : ''}>每个定稿回合</option>
+                                            <option value="2" ${cfg.directorUpdateInterval === 2 ? 'selected' : ''}>每 2 个定稿回合</option>
+                                            <option value="3" ${cfg.directorUpdateInterval === 3 ? 'selected' : ''}>每 3 个定稿回合</option>
+                                            <option value="5" ${cfg.directorUpdateInterval === 5 ? 'selected' : ''}>每 5 个定稿回合</option>
+                                            <option value="10" ${cfg.directorUpdateInterval === 10 ? 'selected' : ''}>每 10 个定稿回合</option>
+                                        </select>
+                                    </div>
                                     <div class="st-gmdp-check-row">
                                         <label title="开启后可实时在顶部提示条和总览里看到生成字数进度"><input type="checkbox" id="st-gmdp-stream" ${cfg.stream ? 'checked' : ''} /> SSE 流式输出</label>
                                         <label title="避免把第 0 楼的开场白当成第 1 章去复盘打分"><input type="checkbox" id="st-gmdp-skip0" ${cfg.skipFirstMessage ? 'checked' : ''} /> 跳过首楼开场白</label>
@@ -3122,9 +3269,9 @@ function mountFloatingModal() {
     };
     const syncQuickWords = () => {
         const s = getSettings();
-        for (const id of ['#st-gmdp-min-words', '#st-gmdp-ov-min-words']) { const el = bd.querySelector(id); if (el) el.value = s.targetMinWords; }
-        for (const id of ['#st-gmdp-max-words', '#st-gmdp-ov-max-words']) { const el = bd.querySelector(id); if (el) el.value = s.targetMaxWords; }
-        for (const id of ['#st-gmdp-turns', '#st-gmdp-ov-turns']) { const el = bd.querySelector(id); if (el) el.value = s.historyTurns; }
+        for (const id of ['#st-gmdp-min-words', '#st-gmdp-ov-min-words']) { const el = bd.querySelector(id); if (el) el.value = String(s.targetMinWords); }
+        for (const id of ['#st-gmdp-max-words', '#st-gmdp-ov-max-words']) { const el = bd.querySelector(id); if (el) el.value = String(s.targetMaxWords); }
+        for (const id of ['#st-gmdp-turns', '#st-gmdp-ov-turns']) { const el = bd.querySelector(id); if (el) el.value = String(s.historyTurns); }
         for (const id of ['#st-gmdp-pos', '#st-gmdp-ov-pos']) { const el = bd.querySelector(id); if (el) el.value = s.injectPosition; }
         renderOverviewAndOrb();
     };
@@ -3212,6 +3359,7 @@ function mountFloatingModal() {
     bd.querySelectorAll('.st-gmdp-nav-btn').forEach(btn => btn.addEventListener('click', () => setActiveTab(btn.dataset.tab)));
 
     bindToggle(bd.querySelector('#st-gmdp-enabled'), value => {
+        if (!value) cancelDirectorWork();
         getSettings().enabled = value; saveSettings(); applyExtensionPrompt(null); renderOverviewAndOrb();
     });
     bindToggle(bd.querySelector('#st-gmdp-autorun'), value => {
@@ -3227,6 +3375,7 @@ function mountFloatingModal() {
         });
     });
     bindToggle(bd.querySelector('#st-gmdp-arch-quick'), value => {
+        if (!value) cancelDirectorWork({ includeStageA: false });
         getSettings().chapterArchitectEnabled = value; saveSettings(); applyExtensionPrompt(null); renderOverviewAndOrb();
     });
     bindCheck('#st-gmdp-note-to-a', 'readerNoteToStageA');
@@ -3236,6 +3385,11 @@ function mountFloatingModal() {
     bindCheck('#st-gmdp-chk-panel', 'blockPanelStats', () => renderOverviewAndOrb());
     bindCheck('#st-gmdp-chk-offscreen', 'blockOffscreenWords', () => renderOverviewAndOrb());
     bindCheck('#st-gmdp-chk-protag', 'blockBareProtag', () => renderOverviewAndOrb());
+    bindCheck('#st-gmdp-match-edited', 'matchEditedSnapshots', () => {
+        applyExtensionPrompt(null);
+        renderOverviewAndOrb();
+        renderSpoilerArea();
+    });
     bindCheck('#st-gmdp-telemetry', 'enableProseTelemetry');
     bindCheck('#st-gmdp-wi', 'includeCharacterWorldbook');
     bindCheck('#st-gmdp-ejs', 'wiRenderEjs');
@@ -3416,7 +3570,7 @@ function mountFloatingModal() {
     bindGuardVal('#st-gmdp-tg-trunc-ps', 'antiTruncPostscript');
     syncGuardUiState();
 
-    bindVal('#st-gmdp-pos', 'injectPosition', String, () => applyExtensionPrompt(null));
+    bindVal('#st-gmdp-pos', 'injectPosition', String, () => { syncQuickWords(); applyExtensionPrompt(null); });
     bindVal('#st-gmdp-depth', 'injectDepth', v => Math.max(0, Math.min(20, Math.floor(Number(v) || 0))), () => applyExtensionPrompt(null));
     bd.querySelectorAll('[data-inject-role]').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -3433,8 +3587,10 @@ function mountFloatingModal() {
     bindVal('#st-gmdp-temp', 'temperature', v => parseFinite(v, 0.7, 0, 2));
     bindVal('#st-gmdp-maxtok', 'maxTokens', v => Math.max(512, Math.min(128000, Math.floor(parseFinite(v, 32000, 512, 128000)))));
     bindVal('#st-gmdp-timeout', 'timeoutSec', v => Math.max(15, Math.min(600, Math.floor(parseFinite(v, 240, 15, 600)))));
-    bindVal('#st-gmdp-turns', 'historyTurns', v => Math.max(1, Math.min(50, Math.floor(Number(v) || 10))));
-    bindVal('#st-gmdp-arch-prof-select', 'architectProfileId', String);
+    bindVal('#st-gmdp-turns', 'historyTurns', v => Math.floor(parseFinite(v, 10, 1, 50)), syncQuickWords);
+    bindVal('#st-gmdp-response-format', 'responseFormat', v => ['xml', 'json', 'json_object'].includes(v) ? v : 'xml');
+    bindVal('#st-gmdp-director-interval', 'directorUpdateInterval', v => normalizeDirectorUpdateInterval(v), renderOverviewAndOrb);
+    bindVal('#st-gmdp-arch-prof-select', 'architectProfileId', String, () => renderModelPickers());
     bindVal('#st-gmdp-arch-model', 'architectModel', v => String(v || '').trim());
     bindVal('#st-gmdp-arch-effort', 'architectReasoningEffort', v => (['off', 'low', 'medium', 'high'].includes(v) ? v : 'inherit'));
     bindVal('#st-gmdp-arch-retry', 'architectRetryCount', v => Math.max(0, Math.min(2, Math.floor(Number(v) || 0))));
@@ -3443,8 +3599,8 @@ function mountFloatingModal() {
     bindVal('#st-gmdp-combat-start', 'combatStartRegex', v => String(v || '').trim());
     bindVal('#st-gmdp-combat-end', 'combatEndRegex', v => String(v || '').trim());
     bindVal('#st-gmdp-ooc-var', 'oocVariableName', v => String(v || '').trim());
-    bindVal('#st-gmdp-min-words', 'targetMinWords', v => Math.max(0, Math.floor(Number(v) || 0)));
-    bindVal('#st-gmdp-max-words', 'targetMaxWords', v => Math.max(0, Math.floor(Number(v) || 0)));
+    bindVal('#st-gmdp-min-words', 'targetMinWords', v => Math.floor(parseFinite(v, 0, 0, 100000)), syncQuickWords);
+    bindVal('#st-gmdp-max-words', 'targetMaxWords', v => Math.floor(parseFinite(v, 0, 0, 100000)), syncQuickWords);
     bindVal('#st-gmdp-word-macro', 'targetWordMacro', v => String(v || '').trim(), () => renderOverviewAndOrb());
     bindVal('#st-gmdp-prose-tag', 'proseTag', v => String(v || '').trim());
     bindVal('#st-gmdp-think-tags', 'thinkingTags', v => String(v || '').trim());
@@ -3453,24 +3609,37 @@ function mountFloatingModal() {
     bindVal('#st-gmdp-bp-min', 'blueprintIdealMinChars', v => Math.max(100, Math.floor(Number(v) || 400)));
     bindVal('#st-gmdp-bp-max', 'blueprintIdealMaxChars', v => Math.max(300, Math.floor(Number(v) || 1400)));
 
+    // A profile change invalidates both rendered suggestions and pending replies.
+    let profileOperation = 0;
+    const resetProfileFeedback = (clearModels = true) => {
+        profileOperation++;
+        lastApiTestOk = false;
+        if (clearModels) cachedModels = [];
+        renderModelPickers();
+        setPullStatus('', '');
+        renderOverviewAndOrb();
+    };
+
     // Profile fields
     const bindProfField = (sel, key, xform = v => v) => {
         bd.querySelector(sel)?.addEventListener('change', e => {
             const s = getSettings();
             const p = resolveApiProfile(s, s.activeProfileId);
             p[key] = xform(e.target.value);
+            if (key !== 'name') resetProfileFeedback(['apiUrl', 'apiKey', 'extraHeadersJson'].includes(key));
             saveSettings();
             if (key === 'name' || key === 'model') renderProfileEditorFields();
         });
     };
     bd.querySelector('#st-gmdp-prof-select')?.addEventListener('change', e => {
-        const s = getSettings(); s.activeProfileId = e.target.value; saveSettings(); renderProfileEditorFields();
+        const s = getSettings(); s.activeProfileId = e.target.value; resetProfileFeedback(); saveSettings(); renderProfileEditorFields();
     });
     bd.querySelector('#st-gmdp-prof-add')?.addEventListener('click', () => {
         const s = getSettings();
         const id = `prof_${Date.now().toString(36)}`;
         s.apiProfiles.push(createDefaultApiProfile({ id, name: `配置 ${s.apiProfiles.length + 1}` }));
         s.activeProfileId = id;
+        resetProfileFeedback();
         saveSettings();
         renderProfileEditorFields();
     });
@@ -3483,6 +3652,7 @@ function mountFloatingModal() {
             const s = getSettings();
             const p = resolveApiProfile(s, s.activeProfileId);
             p.transport = btn.dataset.transport === 'direct' ? 'direct' : 'proxy';
+            resetProfileFeedback();
             saveSettings();
             bd.querySelectorAll('[data-transport]').forEach(b => b.classList.toggle('is-active', b.dataset.transport === p.transport));
         });
@@ -3522,17 +3692,23 @@ function mountFloatingModal() {
                     + models.map(m => `<option value="${escapeHtml(m)}" ${m === p.model ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('');
                 mainWrap.classList.remove('is-hidden');
             } else {
+                mainSel.innerHTML = '';
                 mainWrap.classList.add('is-hidden');
             }
         }
         const archWrap = bd.querySelector('#st-gmdp-arch-model-picker-wrap');
         const archSel = bd.querySelector('#st-gmdp-arch-model-picker');
+        const sameProfile = !s.architectProfileId || s.architectProfileId === p.id;
+        const archInput = bd.querySelector('#st-gmdp-arch-model');
+        if (sameProfile) archInput?.setAttribute('list', 'st-gmdp-model-list');
+        else archInput?.removeAttribute('list');
         if (archWrap && archSel) {
-            if (models.length > 0) {
+            if (sameProfile && models.length > 0) {
                 archSel.innerHTML = `<option value="">— 留空继承主配置（或选模型）—</option>`
                     + models.map(m => `<option value="${escapeHtml(m)}" ${m === s.architectModel ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('');
                 archWrap.classList.remove('is-hidden');
             } else {
+                archSel.innerHTML = '';
                 archWrap.classList.add('is-hidden');
             }
         }
@@ -3550,6 +3726,7 @@ function mountFloatingModal() {
         const s = getSettings();
         const p = resolveApiProfile(s, s.activeProfileId);
         p.model = val;
+        resetProfileFeedback(false);
         const inp = bd.querySelector('#st-gmdp-model');
         if (inp) inp.value = val;
         saveSettings();
@@ -3564,40 +3741,43 @@ function mountFloatingModal() {
         if (inp) inp.value = val;
         saveSettings();
     });
-    if (cachedModels.length > 0) renderModelPickers(cachedModels);
+    renderModelPickers();
 
     bd.querySelector('#st-gmdp-pull-models')?.addEventListener('click', async () => {
         const { p } = syncLiveProfileFromDom();
-        setStatus('running', '拉取模型中…');
+        const op = ++profileOperation;
         setPullStatus('', '正在拉取模型列表…');
         try {
-            cachedModels = await fetchDirectorModels({
+            const fetched = await fetchDirectorModels({
                 apiUrl: p.apiUrl, apiKey: p.apiKey, transport: p.transport, extraHeadersJson: p.extraHeadersJson,
                 getRequestHeaders: getContext()?.getRequestHeaders,
             });
-            renderModelPickers(cachedModels);
-            setStatus('idle', `已拉取 ${cachedModels.length} 个模型`);
+            if (op !== profileOperation) return;
+            cachedModels = fetched;
+            renderModelPickers();
             setPullStatus('is-ok', `✓ 已拉取 ${cachedModels.length} 个模型，请在上方「模型名称」下方下拉框直接选择。`);
             showTopToast('ready', `已拉取 ${cachedModels.length} 个模型`, '已展开下方模型下拉框（手机/电脑直接点选）', { autoHideMs: 3200 });
         } catch (err) {
             const msg = String(err?.message || err);
-            setStatus('error', '拉取失败', { error: msg });
+            if (op !== profileOperation) return;
             setPullStatus('is-err', `✗ 拉取失败：${msg.slice(0, 140)}`);
             showTopToast('error', '拉取模型失败', msg.slice(0, 68), { autoHideMs: 5000 });
         }
     });
     bd.querySelector('#st-gmdp-test-api')?.addEventListener('click', async () => {
         const { p } = syncLiveProfileFromDom();
-        showTopToast('running', '正在测试 API 连接…', `${p.model || '未填模型'}`, {});
+        const op = ++profileOperation;
         setPullStatus('', `正在测试连接：${p.model || '未填模型'}…`);
         try {
             const r = await testDirectorConnection({ ...p, timeoutSec: 25 }, { getRequestHeaders: getContext()?.getRequestHeaders });
+            if (op !== profileOperation) return;
             lastApiTestOk = true;
             renderOverviewAndOrb();
             setPullStatus('is-ok', `✓ 连接成功（${(r.latencyMs / 1000).toFixed(2)}s）：${r.replyPreview || 'OK'}`);
             showTopToast('ready', `连接成功 · ${(r.latencyMs / 1000).toFixed(2)}s`, r.replyPreview || 'OK', { autoHideMs: 4000 });
         } catch (err) {
             const msg = String(err?.message || err);
+            if (op !== profileOperation) return;
             lastApiTestOk = false;
             renderOverviewAndOrb();
             setPullStatus('is-err', `✗ 连接测试失败：${msg.slice(0, 140)}`);
@@ -3611,6 +3791,8 @@ function mountFloatingModal() {
     bd.querySelector('#st-gmdp-run-genesis')?.addEventListener('click', () => { void runDirector({ mode: 'genesis' }); });
     bd.querySelector('#st-gmdp-clear-chat')?.addEventListener('click', async () => {
         const ctx = getContext(); if (!ctx?.chatMetadata) return;
+        if (!window.confirm('清空本聊天的全部导演笔记和细纲？聊天正文与便签会保留。')) return;
+        cancelDirectorWork();
         const n = clearAllSnapshots(ctx.chatMetadata);
         const nb = clearAllBlueprints(ctx.chatMetadata);
         selectedSnapshotKey = ''; selectedBlueprintKey = '';
@@ -3648,6 +3830,7 @@ function mountFloatingModal() {
         const s = getSettings(); s.globalReaderNote = { ...normalizeReaderNote(s.globalReaderNote), content, updatedAt: Date.now() };
         saveSettings(); applyExtensionPrompt(null); renderReaderNoteViews(); renderOverviewAndOrb();
     }, 350);
+    activeGlobalNoteTask = globalNoteSave;
     bindToggle(bd.querySelector('#st-gmdp-note-enable'), enabled => {
         chatNoteSave.flush(); void updateChatNote({ enabled });
     });
@@ -3711,7 +3894,13 @@ function mountFloatingModal() {
         const file = e.target.files?.[0]; if (!file) return;
         try {
             const imported = importPresetJson(await file.text());
-            const s = getSettings(); s.promptPresets.push(imported); s.activePresetId = imported.id;
+            const s = getSettings();
+            const baseId = imported.id;
+            const used = new Set(s.promptPresets.map(p => p.id));
+            for (let i = 2; used.has(imported.id); i++) imported.id = `${baseId}_${i}`;
+            s.promptPresets.push(imported);
+            s.activePresetId = imported.id;
+            selectedModuleId = '';
             saveSettings(); renderPresetsPane();
             showTopToast('ready', '预设导入成功', imported.name, { autoHideMs: 2800 });
         } catch (err) {
@@ -3752,18 +3941,40 @@ function mountFloatingModal() {
         try {
             const parsed = JSON.parse(await file.text());
             const src = parsed?.settings && typeof parsed.settings === 'object' ? parsed.settings : parsed;
-            if (!src || typeof src !== 'object') throw new Error('无效配置文件');
+            if (!src || typeof src !== 'object' || Array.isArray(src)) throw new Error('无效配置文件');
+            chatNoteSave.flush();
+            globalNoteSave.flush();
+            activeStickyNoteTask?.flush();
             const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
             const ALLOWED_KEYS = new Set(Object.keys(DEFAULT_SETTINGS));
-            const s = getSettings();
+            const current = getSettings();
+            const s = structuredClone(current);
             for (const [k, v] of Object.entries(src)) {
                 if (FORBIDDEN_KEYS.has(k) || !ALLOWED_KEYS.has(k)) continue;
-                if (k === 'apiProfiles' && Array.isArray(v)) {
-                    // Keep existing keys matched by id when importing key-stripped configs
-                    const oldKeys = new Map((s.apiProfiles || []).filter(p => p && typeof p === 'object').map(p => [p.id, p.apiKey]));
-                    s.apiProfiles = v
-                        .filter(p => p && typeof p === 'object')
-                        .map(p => ({ ...createDefaultApiProfile(p), apiKey: p.apiKey || oldKeys.get(p.id) || '' }));
+                if (typeof DEFAULT_SETTINGS[k] === 'boolean' && typeof v !== 'boolean') continue;
+                if (k === 'directorUpdateInterval') {
+                    s[k] = normalizeDirectorUpdateInterval(v);
+                    continue;
+                }
+                if (k === 'responseFormat') {
+                    s[k] = ['xml', 'json', 'json_object'].includes(v) ? v : 'xml';
+                    continue;
+                }
+                if (['apiProfiles', 'promptPresets'].includes(k) && !Array.isArray(v)) throw new Error('配置列表格式错误');
+                if (k === 'apiProfiles') {
+                    const profiles = v.filter(p => p && typeof p === 'object' && !Array.isArray(p))
+                        .map(p => {
+                            const profile = createDefaultApiProfile(p);
+                            const old = current.apiProfiles.find(item => item.id === profile.id
+                                && normalizeBaseUrl(item.apiUrl) === normalizeBaseUrl(profile.apiUrl));
+                            profile.apiKey = old?.apiKey || '';
+                            profile.extraHeadersJson = old?.extraHeadersJson || '';
+                            return profile;
+                        });
+                    if (!profiles.length || new Set(profiles.map(p => p.id)).size !== profiles.length) {
+                        throw new Error('请检查接口配置列表及重复的配置 ID');
+                    }
+                    s.apiProfiles = profiles;
                 } else if (k === 'promptPresets' && Array.isArray(v)) {
                     s.promptPresets = v.filter(p => p && typeof p === 'object' && typeof p.id === 'string' && p.id.trim() && Array.isArray(p.stageA) && Array.isArray(p.stageB));
                 } else if (k === 'transportGuards' && v && typeof v === 'object') {
@@ -3810,9 +4021,22 @@ function mountFloatingModal() {
                 s.apiProfiles = [createDefaultApiProfile()];
                 s.activeProfileId = s.apiProfiles[0].id;
             }
+            if (!s.apiProfiles.some(p => p.id === s.activeProfileId)) s.activeProfileId = s.apiProfiles[0].id;
+            if (!s.apiProfiles.some(p => p.id === s.architectProfileId)) s.architectProfileId = '';
             ensurePromptPresetState(s);
-            saveSettings(); applyThemeClass(); renderProfileEditorFields(); renderPresetsPane(); renderOverviewAndOrb();
-            showTopToast('ready', '配置已导入', '已保留本地同名配置 API Key', { autoHideMs: 3200 });
+            profileOperation++;
+            cachedModels = [];
+            lastApiTestOk = false;
+            cancelDirectorWork();
+            Object.assign(current, s);
+            saveSettings();
+            mountFloatingModal();
+            mountFloatingOrb();
+            mountStickyNote();
+            renderProfileEditorFields();
+            syncTimelineAndPrompt();
+            if (modalOpen) openModal(activeTab);
+            showTopToast('ready', '配置已导入', '仅沿用相同配置 ID 和接口地址的本地凭据', { autoHideMs: 3200 });
         } catch (err) {
             showTopToast('error', '导入配置失败', err.message, { autoHideMs: 4500 });
         }
@@ -3837,7 +4061,7 @@ function makeDraggable(el, handleEl, { onEnd = null, onClick = null } = {}) {
     let sx = 0; let sy = 0; let sl = 0; let st = 0;
     const DRAG_THRESHOLD_PX = 10;
     handleEl.addEventListener('pointerdown', e => {
-        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        if (dragging || isDockedPanel(el) || (e.button !== 0 && e.pointerType === 'mouse')) return;
         if (handleEl !== el && e.target.closest('button, input, textarea, select') && e.target.closest('button') !== handleEl) return;
         dragging = true; moved = false; activePointerId = e.pointerId;
         try { handleEl.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
@@ -3849,10 +4073,9 @@ function makeDraggable(el, handleEl, { onEnd = null, onClick = null } = {}) {
         const dx = e.clientX - sx; const dy = e.clientY - sy;
         if (!moved && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
         moved = true;
-        const left = Math.min(Math.max(8, window.innerWidth - 60), Math.max(8, sl + dx));
-        const top = Math.min(Math.max(8, window.innerHeight - 60), Math.max(8, st + dy));
         el.style.right = 'auto'; el.style.bottom = 'auto';
-        el.style.left = `${left}px`; el.style.top = `${top}px`;
+        el.style.left = `${sl + dx}px`; el.style.top = `${st + dy}px`;
+        clampFloatingEl(el);
     }, { signal });
     const finish = e => {
         if (!dragging || (e && activePointerId !== null && e.pointerId !== undefined && e.pointerId !== activePointerId)) return;
@@ -3886,7 +4109,7 @@ function mountStickyNote() {
             <button type="button" class="st-gmdp-icon-btn" id="st-gmdp-sticky-close" title="收起">×</button>
         </div>
         <div class="st-gmdp-sticky-body">
-            <div class="st-gmdp-lowweight-ribbon" id="st-gmdp-sticky-ribbon">仅作评论区参考 · 作家自由采纳或忽略</div>
+            <div class="st-gmdp-lowweight-ribbon" id="st-gmdp-sticky-ribbon">读者模式：反馈不满、后续期待、角色建议或前文问题；作者会参考并按剧情决定怎么处理。</div>
             <div class="st-gmdp-card-head">
                 ${toggleButton('sticky-enable', '本聊便签', 'note-sticky')}
                 <div class="st-gmdp-segmented">
@@ -3895,8 +4118,8 @@ function mountStickyNote() {
                 </div>
             </div>
             <div class="st-gmdp-segmented" style="display:grid;grid-template-columns:1fr 1fr;">
-                <button type="button" class="st-gmdp-seg-btn" data-sticky-weight="low">低权重 · 读者</button>
-                <button type="button" class="st-gmdp-seg-btn" data-sticky-weight="high">高权重 · 编辑</button>
+                <button type="button" class="st-gmdp-seg-btn" data-sticky-weight="low">读者模式</button>
+                <button type="button" class="st-gmdp-seg-btn" data-sticky-weight="high">编辑模式</button>
             </div>
             <textarea class="st-gmdp-sticky-textarea" id="st-gmdp-sticky-text" placeholder="随手写下想看的剧情走向、节奏建议或喜好…"></textarea>
             <div class="st-gmdp-card-head">
@@ -3927,7 +4150,7 @@ function mountStickyNote() {
     }, 350);
     activeStickyNoteTask = stickyTextSave;
     el.querySelector('#st-gmdp-sticky-close')?.addEventListener('click', () => { stickyTextSave.flush(); toggleStickyNote(false); });
-    el.querySelector('#st-gmdp-sticky-more')?.addEventListener('click', () => { stickyTextSave.flush(); openModal('notes'); });
+    el.querySelector('#st-gmdp-sticky-more')?.addEventListener('click', () => { stickyTextSave.flush(); toggleStickyNote(false); openModal('notes'); });
     bindToggle(el.querySelector('#st-gmdp-sticky-enable'), enabled => {
         stickyTextSave.flush(); void update({ enabled });
     });
@@ -3966,6 +4189,10 @@ function mountFloatingOrb() {
     }
     document.body.appendChild(wrap);
     orbWrapEl = wrap;
+    clampFloatingEl(wrap);
+    wrap.querySelector('#st-gmdp-orb').addEventListener('click', e => {
+        if (e.detail === 0) openModal('overview');
+    });
 
     makeDraggable(wrap, wrap.querySelector('#st-gmdp-orb'), {
         onEnd: pos => { const s = getSettings(); s.orbPos = pos; saveSettings(); },
@@ -4030,6 +4257,23 @@ function syncTimelineAndPrompt() {
     if (spoilerUnlocked) renderSpoilerArea();
 }
 
+function normalizeDirectorUpdateInterval(value) {
+    const n = Math.floor(Number(value));
+    return [1, 2, 3, 5, 10].includes(n) ? n : 1;
+}
+
+function shouldRunScheduledDirector(cfg, chat, chatMetadata, targetFloor) {
+    const interval = normalizeDirectorUpdateInterval(cfg.directorUpdateInterval);
+    if (interval <= 1 || !Array.isArray(chat) || !Number.isInteger(targetFloor) || targetFloor < 0) return true;
+    const previous = resolveActiveSnapshot({
+        chat,
+        chatMetadata,
+        beforeFloorIndex: targetFloor,
+        matchEditedMessages: cfg.matchEditedSnapshots === true,
+    });
+    return shouldRunDirectorUpdate({ chat, previousSnapshot: previous, targetFloor, interval, skipFirstMessage: cfg.skipFirstMessage });
+}
+
 function initExtension() {
     if (installed) return;
     const ctx = getContext();
@@ -4040,7 +4284,10 @@ function initExtension() {
 
     on(events.MESSAGE_RECEIVED, (id, type) => {
         const cfg = getSettings();
-        const willAutoRunA = Boolean(cfg.enabled && cfg.autoRunAfterTurn && type !== 'first_message' && type !== 'quiet');
+        const floor = Number(id);
+        const validFloor = Number.isInteger(floor) ? floor : findLatestAssistantFloor(getContext()?.chat || []);
+        const willAutoRunA = Boolean(cfg.enabled && cfg.autoRunAfterTurn && type !== 'first_message' && type !== 'quiet'
+            && shouldRunScheduledDirector(cfg, getContext()?.chat || [], getContext()?.chatMetadata || null, validFloor));
         if (pendingTurnNoteToConsume && !willAutoRunA) {
             const token = pendingTurnNoteToConsume;
             pendingTurnNoteToConsume = null;
@@ -4051,8 +4298,7 @@ function initExtension() {
             }
         }
         if (!willAutoRunA) return;
-        const floor = Number(id);
-        void runDirector({ mode: 'auto', floorIndex: Number.isInteger(floor) ? floor : null });
+        void runDirector({ mode: 'auto', floorIndex: validFloor >= 0 ? validFloor : null });
     });
     edition.installHooks?.({ ctx, runDirector, getSettings });
 
@@ -4060,6 +4306,12 @@ function initExtension() {
         if (dryRun) return;
         const normType = String(type || 'normal').trim().toLowerCase();
         if (normType === 'normal' || normType === 'regenerate' || normType === 'swipe') {
+            abortChapterArchitect();
+            approvedBlueprint = null;
+            pendingTurnNoteToConsume = null;
+            activeChatNoteTask?.flush();
+            activeStickyNoteTask?.flush();
+            activeGlobalNoteTask?.flush();
             generationCycleSeq++;
             activeGenType = normType;
         }
@@ -4071,15 +4323,27 @@ function initExtension() {
     });
 
     on(events.CHAT_COMPLETION_SETTINGS_READY, data => handleChatCompletionSettingsReady(data));
-    on(events.GENERATION_STOPPED, () => { abortChapterArchitect(); pendingTurnNoteToConsume = null; });
+    on(events.GENERATION_STOPPED, () => {
+        if (abortChapterArchitect()) {
+            hideTopToast();
+            setArchitectStatus('skipped', '已停止', { streamProgress: '' });
+        }
+        approvedBlueprint = null;
+        pendingTurnNoteToConsume = null;
+        architectHandledCycleSeq = generationCycleSeq;
+        applyExtensionPrompt(null);
+    });
     on(events.CHAT_CHANGED, () => {
-        if (runningAbort) { runningAbort.abort(); runningAbort = null; }
-        abortChapterArchitect();
+        cancelDirectorWork();
         activeChatNoteTask?.cancel();
         activeStickyNoteTask?.cancel();
-        pendingTurnNoteToConsume = null;
-        runtimeState.lastFailure = null;
-        spoilerUnlocked = false;
+        activeGenType = '';
+        runtimeState = { ...initialRuntime };
+        architectRuntime = { ...initialArchitect };
+        hideTopToast();
+        document.getElementById('st-gmdp-confirm-backdrop')?.remove();
+        lockSpoilers();
+        renderReaderNoteViews(true);
         selectedSnapshotKey = '';
         selectedBlueprintKey = '';
         syncTimelineAndPrompt();
@@ -4104,10 +4368,17 @@ function initExtension() {
         }
         syncTimelineAndPrompt();
     });
-    on(events.MESSAGE_EDITED, () => syncTimelineAndPrompt());
+    on(events.MESSAGE_EDITED, () => {
+        approvedBlueprint = null;
+        syncTimelineAndPrompt();
+    });
 
     document.addEventListener('keydown', e => {
-        if (e.key === 'Escape' && modalOpen && !document.getElementById('st-gmdp-confirm-backdrop')) closeModal();
+        if (e.key !== 'Escape') return;
+        const dialog = document.getElementById('st-gmdp-confirm-backdrop');
+        if (dialog) dialog.remove();
+        else if (logWinOpen) toggleLogWindow(false);
+        else if (modalOpen) closeModal();
     });
     if (!resizeClampBound && typeof window !== 'undefined') {
         resizeClampBound = true;

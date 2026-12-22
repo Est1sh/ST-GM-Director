@@ -11,10 +11,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+    APP_VERSION,
     SETTINGS_KEY,
     METADATA_KEY,
     VERDICTS,
     saveSnapshot,
+    computeMessageFingerprint,
     resolveActiveSnapshot,
     resolveRecentTimelineSnapshots,
     countConsecutiveLowScoreSnapshots,
@@ -22,8 +24,11 @@ import {
     resolveBlueprintForUserMessage,
     buildDirectorSlotParts,
     extractSpoilerFreeRedAlert,
+    shouldRunDirectorUpdate,
 } from '../src/state-store.js';
 import {
+    DEFAULT_READER_NOTE_WRAPPER,
+    READER_NOTE_SCOPE_RULE,
     saveChatReaderNote,
     getEffectiveReaderNote,
     formatReaderFeedbackBlock,
@@ -45,7 +50,9 @@ import {
 import {
     parseArchitectResponse,
     inspectBlueprintHealth,
+    buildArchitectUserMessages,
 } from '../src/architect-prompt.js';
+import { extractTolerantXmlTag, parseDirectorJson, parseArchitectJson } from '../src/response-format.js';
 import {
     buildDirectorRequestBody,
     parseOptionalJsonObject,
@@ -99,7 +106,9 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.4.0');
+    assert.equal(manifest.version, '1.4.2');
+    assert.equal(APP_VERSION, manifest.version);
+    assert.equal(fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim(), manifest.version);
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -135,7 +144,7 @@ test('static purity: manifest & namespace & zero private couplings', () => {
         'manifest.json', 'index.js', 'style.css', 'preview.html', 'README.md', 'LICENSE',
         'tests/verify-public.mjs',
         'src/edition.js', 'src/state-store.js', 'src/reader-notes.js', 'src/prompt-presets.js',
-        'src/director-prompt.js', 'src/architect-prompt.js', 'src/director-api.js',
+        'src/director-prompt.js', 'src/architect-prompt.js', 'src/response-format.js', 'src/director-api.js',
         'src/context-builder.js', 'src/architect-runner.js', 'src/worldbook-reader.js',
         'src/transport-guards.js', 'src/runtime-log.js',
     ];
@@ -251,6 +260,9 @@ test('reader notes: per-chat isolation, low/high weight framing, single-turn con
     assert.ok(xml.includes('optional="true"'));
     assert.ok(xml.includes('scope="single_turn"'));
     assert.ok(xml.includes('轻松恋爱互动'));
+    assert.match(DEFAULT_READER_NOTE_WRAPPER, /不是本章待办清单/);
+    assert.match(DEFAULT_READER_NOTE_WRAPPER, /拆分到多个阶段/);
+    assert.match(READER_NOTE_SCOPE_RULE, /不得把多项期待全部塞进眼前细纲/);
 
     // High-weight editorial directive mode reuses same outer tag
     saveChatReaderNote(metaA, { weight: 'high', content: '下一章必须转入悬疑调查主线' });
@@ -274,6 +286,8 @@ test('index.js regression gates: turn-note survival, debounce, AbortController, 
     assert.ok(idx.includes('draggableAbortControllers'), 'Bug #3 fix missing: AbortController cleanup in makeDraggable');
     assert.ok(idx.includes('buildSanitizedDiagnosticReport'), 'Missing sanitized diagnostic report builder');
     assert.ok(idx.includes('redactSecretString'), 'Missing secret redaction helper');
+    assert.ok(idx.includes("actionLabel: '查看日志与排错'"), 'Failure toast must link to runtime logs');
+    assert.ok(idx.includes('发给大纲（Stage A）') && idx.includes('发给细纲（Stage B）'), 'Reader note routing must distinguish outline and chapter blueprint');
     assert.ok(idx.includes('function toggleButton(') && idx.includes('aria-checked'), 'Main controls must use accessible state buttons');
     assert.ok(fs.readFileSync(path.join(ROOT, 'style.css'), 'utf8').includes('.st-gmdp-toggle[aria-checked="true"]'), 'active controls must use the main accent state');
     assert.equal(idx.includes('接口与规则'), false, 'Stale tab name 接口与规则 leaked in index.js');
@@ -388,6 +402,46 @@ test('stage A parser: strict validation, escalation guard, and lenient fallback'
     const msgs = buildDirectorUserMessages({ mode: 'auto', readerFeedbackXml: '<reader_feedback_board weight="low">少点压抑</reader_feedback_board>' });
     assert.equal(msgs[0].role, 'system');
     assert.ok(msgs[1].content.includes('reader_feedback_board'));
+    assert.equal(msgs.at(-1).role, 'system');
+    assert.match(msgs.at(-1).content, /最终输出协议｜XML/);
+
+    const preset = createBuiltinPresets()[0];
+    const presetBefore = JSON.stringify(preset);
+    const jsonMessages = buildDirectorUserMessages({ mode: 'auto' }, { settings: { responseFormat: 'json' }, preset });
+    assert.ok(jsonMessages[0].content.includes('<rebuild_verdict>'), 'editable preset keeps its original XML module');
+    assert.equal(jsonMessages.at(-1).role, 'system');
+    assert.match(jsonMessages.at(-1).content, /最终输出协议｜JSON/);
+    assert.match(jsonMessages.at(-1).content, /优先级高于任何可编辑预设/);
+    assert.equal(JSON.stringify(preset), presetBefore, 'format switching must not mutate an imported preset');
+
+    const stageBJson = buildArchitectUserMessages({ userImpulse: '继续查账' }, { settings: { responseFormat: 'json' }, preset });
+    assert.match(stageBJson.at(-1).content, /最终输出协议｜JSON/);
+    assert.match(stageBJson.at(-1).content, /chapter_blueprint/);
+    assert.doesNotMatch(stageBJson.at(-1).content, /最终回复只能包含协议指定的 XML/);
+
+    const validJson = {
+        rebuild_verdict: 'KEEP_EVOLVE',
+        appeal_score: 8,
+        dropoff_risk: '低',
+        director_audit: '1. 节奏扎实\n2. 无复读\n3. 钩子有效\n4. 人物鲜明\n5. 推进自然',
+        gm_director: '[1. 后台] ' + '卷线与人物筹码持续变化。'.repeat(12) + '\n[2. 舞台] [2/5] ' + '外部势力推进并产生代价变化。'.repeat(12) + '\n[3. 伏笔] ' + '已埋线索可从现实细节兑现。'.repeat(10) + '\n[4. 追更] ' + '当下关系和未解问题构成追读动力。'.repeat(10) + '\n[5. 弧光] ' + '人物选择推动关系发展。'.repeat(9) + '\n[6. 去重] ' + '避免原样复演并持续缝合偏航。'.repeat(8),
+    };
+    assert.deepEqual(parseDirectorJson(JSON.stringify(validJson)), validJson);
+    assert.throws(() => parseDirectorJson(JSON.stringify({ ...validJson, appeal_score: 11 })), /1 到 10/);
+    assert.throws(() => parseDirectorJson(JSON.stringify({ ...validJson, extra: true })), /未定义 JSON 字段/);
+    assert.equal(parseArchitectJson('{"chapter_blueprint":"[拍子与潮汐] 结构"}'), '[拍子与潮汐] 结构');
+    assert.throws(() => parseArchitectJson('{"chapter_blueprint":"x","extra":true}'), /只能包含/);
+    const looseJson = `模型回复如下：\n\`\`\`json\n{rebuild_verdict:'KEEP_EVOLVE', appeal_score:8, dropoff_risk:'低', director_audit:'${validJson.director_audit}', gm_director:'${validJson.gm_director}',}\n\`\`\``;
+    assert.equal(parseAndValidateDirectorResponse(looseJson, { responseFormat: 'json' }).appealScore, 8);
+    const aliasedJson = parseDirectorJson(JSON.stringify({
+        rebuildVerdict: 'keep evolve',
+        appealScore: '8.0',
+        dropoffRisk: 'low risk',
+        directorAudit: validJson.director_audit.split('\n'),
+        gmDirector: validJson.gm_director.split('\n'),
+    }));
+    assert.deepEqual(aliasedJson, validJson);
+    assert.equal(parseArchitectJson(JSON.stringify({ ChapterBlueprint: ['[拍子与潮汐]', '下一幕'] })), '[拍子与潮汐]\n下一幕');
 
     // v1.0.6: fullwidth brackets, bold/list audit markers, preamble echo, and truncated length diagnostics
     const variantSample = `前言误引用了 <appeal_score>1到10</appeal_score> 作为说明。
@@ -412,12 +466,24 @@ test('stage A parser: strict validation, escalation guard, and lenient fallback'
     const variantParsed = parseAndValidateDirectorResponse(variantSample);
     assert.equal(variantParsed.appealScore, 8);
     assert.equal(variantParsed.verdict, VERDICTS.KEEP_EVOLVE);
+    const unclosedFullwidthSample = validSample
+        .replace(/<([a-z_]+)>/gi, '＜ $1 source="model" ＞')
+        .replace(/<\/([a-z_]+)>/gi, '');
+    const tolerantParsed = parseAndValidateDirectorResponse(unclosedFullwidthSample);
+    assert.equal(tolerantParsed.appealScore, 8);
+    assert.match(tolerantParsed.directorText, /\[2\/5\]/);
+    const escapedSample = validSample
+        .replace(/<([a-z_]+)>/gi, '&lt;$1&gt;')
+        .replace(/<\/([a-z_]+)>/gi, '&lt;/$1&gt;');
+    assert.equal(parseAndValidateDirectorResponse(escapedSample).appealScore, 8);
+    assert.equal(extractTolerantXmlTag('before < chapter_blueprint lang="zh" >inside', 'chapter_blueprint').content, 'inside');
+    assert.equal(parseAndValidateDirectorResponse(`\uFEFF\`\`\`xml\n${unclosedFullwidthSample}\n\`\`\``).appealScore, 8);
     assert.throws(
         () => parseAndValidateDirectorResponse(
             '<rebuild_verdict>KEEP_EVOLVE</rebuild_verdict><appeal_score>7</appeal_score><dropoff_risk>低</dropoff_risk><director_audit>1. a\n2. b\n3. c\n4. d\n5. e</director_audit><gm_director>[1. 后台] 写到一半被截',
             { finishReason: 'length', reasoningText: '思'.repeat(25), maxTokens: 16384 },
         ),
-        err => err.message.includes('finish_reason=length') && err.message.includes('16384') && err.message.includes('思考=25字') && err.message.includes('</gm_director>'),
+        err => err.message.includes('finish_reason=length') && err.message.includes('16384') && err.message.includes('思考=25字') && err.message.includes('疑似输出被截断'),
     );
 });
 
@@ -438,6 +504,8 @@ test('stage B parser & bypass guards', () => {
     const res = parseArchitectResponse(bp);
     assert.equal(res.sectionsPresent, 5);
     assert.equal(inspectBlueprintHealth(res).overallOk, true);
+    const looseBp = bp.replace('<chapter_blueprint>', '＜ chapter_blueprint source="model" ＞').replace('</chapter_blueprint>', '');
+    assert.equal(parseArchitectResponse(looseBp).sectionsPresent, 5);
 
     assert.throws(() => parseArchitectResponse('抱歉，我无法协助生成该内容。'));
     assert.throws(
@@ -480,6 +548,17 @@ test('api builder: standard payload by default, custom extras and direct mode wo
     assert.equal(standard.chat_completion_source, 'openai');
     assert.equal(standard.reverse_proxy, 'https://api.example.com/v1');
     assert.equal('custom_include_body' in standard, false);
+    const jsonConstrained = buildDirectorRequestBody(
+        { apiUrl: 'https://api.example.com/v1', apiKey: 'k', model: 'gpt-4.1', responseFormat: 'json_object', transport: 'direct' },
+        [{ role: 'user', content: 'hi' }],
+    );
+    assert.deepEqual(jsonConstrained.payload.response_format, { type: 'json_object' });
+    const proxyJsonConstrained = buildDirectorRequestBody(
+        { apiUrl: 'https://api.example.com/v1', apiKey: 'k', model: 'gpt-4.1', responseFormat: 'json_object', transport: 'proxy' },
+        [{ role: 'user', content: 'hi' }],
+    );
+    assert.equal(proxyJsonConstrained.chat_completion_source, 'custom');
+    assert.deepEqual(JSON.parse(proxyJsonConstrained.custom_include_body).response_format, { type: 'json_object' });
 
     const custom = buildDirectorRequestBody(
         {
@@ -547,6 +626,25 @@ test('state store: snapshot ring, sparkline streak, blueprint match, red alert',
     const alert = extractSpoilerFreeRedAlert(active, { consecutiveLowCount: 2 });
     assert.ok(alert.includes('连续 2 轮低分预警'));
 
+    const editedMeta = {};
+    const editedChat = [{ is_user: false, mes: '原始章节正文' }];
+    saveSnapshot(editedMeta, {
+        floorIndex: 0,
+        messageFingerprint: computeMessageFingerprint(editedChat[0].mes),
+        directorText: '只适用于原文的旧笔记',
+    });
+    assert.ok(resolveActiveSnapshot({ chat: editedChat, chatMetadata: editedMeta }));
+    assert.equal(resolveRecentTimelineSnapshots({ chat: editedChat, chatMetadata: editedMeta }).length, 1);
+    editedChat[0].mes = '用户编辑后的章节正文';
+    assert.ok(resolveActiveSnapshot({ chat: editedChat, chatMetadata: editedMeta }),
+        'default mode keeps the original score history after an edit');
+    assert.equal(resolveRecentTimelineSnapshots({ chat: editedChat, chatMetadata: editedMeta }).length, 1,
+        'default mode preserves the original score in the trend');
+    assert.equal(resolveActiveSnapshot({ chat: editedChat, chatMetadata: editedMeta, matchEditedMessages: true }), null,
+        'opt-in strict mode excludes snapshots for edited assistant messages');
+    assert.equal(resolveRecentTimelineSnapshots({ chat: editedChat, chatMetadata: editedMeta, matchEditedMessages: true }).length, 0,
+        'opt-in strict mode excludes edited messages from later scoring history');
+
     saveBlueprint(meta, { userFloorIndex: 2, userFingerprint: 'fp1', contextFingerprint: 'cf1', blueprintText: '细纲正文' });
     assert.ok(resolveBlueprintForUserMessage(meta, { floorIndex: 2, fingerprint: 'fp1' }, { expectedContextFingerprint: 'cf1' }));
     assert.equal(resolveBlueprintForUserMessage(meta, { floorIndex: 2, fingerprint: 'fp1' }, { expectedContextFingerprint: 'cf2' }), null);
@@ -572,6 +670,22 @@ test('state store: snapshot ring, sparkline streak, blueprint match, red alert',
     assert.ok(fullLow.includes('<director_red_alert') && fullLow.includes('5. 继续保持当前走向。'), 'low score always-mode keeps red alert tag with full items 1-5');
     assert.equal(buildDirectorSlotParts(highSnap, null, { auditFeedbackMode: 'always' }).redAlertXml.includes('<director_audit_digest'), true);
     assert.equal(buildDirectorSlotParts(highSnap, null, { auditFeedbackMode: 'auto' }).redAlertXml, '');
+});
+
+test('director cadence: scheduled updates count finalized assistant turns after the latest note', () => {
+    const chat = [
+        { mes: 'opening' },
+        { is_user: true, mes: 'u1' },
+        { mes: 'reply 1' },
+        { is_user: true, mes: 'u2' },
+        { mes: 'reply 2' },
+        { is_user: true, mes: 'u3' },
+        { mes: 'reply 3' },
+    ];
+    assert.equal(shouldRunDirectorUpdate({ chat, previousSnapshot: { floorIndex: 2 }, targetFloor: 4, interval: 2 }), false);
+    assert.equal(shouldRunDirectorUpdate({ chat, previousSnapshot: { floorIndex: 2 }, targetFloor: 6, interval: 2 }), true);
+    assert.equal(shouldRunDirectorUpdate({ chat, targetFloor: 4, interval: 3 }), true);
+    assert.equal(shouldRunDirectorUpdate({ chat, targetFloor: 2, interval: 1 }), true);
 });
 
 // 9. Async API error preservation & non-JSON 200 guard
@@ -1216,6 +1330,11 @@ await (async () => {
     passed++;
     console.log(`PASS ${testName}`);
 })();
+
+for (const suite of ['api-regression.mjs', 'architect-regression.mjs']) {
+    execFileSync(process.execPath, [path.join(ROOT, 'tests', suite)], { stdio: 'inherit' });
+    passed++;
+}
 
 // 10. Real index.js DOM-stub integration smoke test
 execFileSync(process.execPath, [path.join(ROOT, 'tests', 'dom-smoke.mjs')], { stdio: 'inherit' });

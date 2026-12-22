@@ -7,7 +7,7 @@
 
 import { edition } from './edition.js';
 
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.4.2';
 export const STATE_SCHEMA_VERSION = 2;
 export const SETTINGS_KEY = edition.settingsKey;
 export const METADATA_KEY = SETTINGS_KEY;
@@ -69,6 +69,11 @@ export function computeMessageFingerprint(text) {
         hash = Math.imul(hash, 16777619);
     }
     return `${src.length}:${(hash >>> 0).toString(16)}`;
+}
+
+function snapshotMatchesMessage(snapshot, message) {
+    return !snapshot?.messageFingerprint
+        || snapshot.messageFingerprint === computeMessageFingerprint(message?.mes);
 }
 
 export function ensureChatStore(chatMetadata) {
@@ -364,6 +369,7 @@ export function resolveRecentTimelineSnapshots({
     chatMetadata = null,
     beforeFloorIndex = null,
     limit = 8,
+    matchEditedMessages = false,
 } = {}) {
     const store = chatMetadata?.[METADATA_KEY];
     if (!store?.snapshots || !Array.isArray(chat) || chat.length === 0) return [];
@@ -382,12 +388,14 @@ export function resolveRecentTimelineSnapshots({
         const swipeId = normalizeSwipeId(msg);
         if (Array.isArray(msg.swipes) && swipeId >= msg.swipes.length) continue;
         const snap = store.snapshots[makeSnapshotKey(i, swipeId)];
-        if (snap && snap.directorText && Number(snap.schemaVersion || 1) >= STATE_SCHEMA_VERSION && snap.stale !== true) {
+        if (snap && snap.directorText
+            && Number(snap.schemaVersion || 1) >= STATE_SCHEMA_VERSION
+            && snap.stale !== true
+            && (!matchEditedMessages || snapshotMatchesMessage(snap, msg))) {
             results.push({
                 ...snap,
                 resolvedForBeforeFloor: maxExclusive,
-                fingerprintMatches: !snap.messageFingerprint
-                    || snap.messageFingerprint === computeMessageFingerprint(msg.mes),
+                fingerprintMatches: snapshotMatchesMessage(snap, msg),
             });
         }
     }
@@ -410,6 +418,7 @@ export function resolveActiveSnapshot({
     chat = [],
     chatMetadata = null,
     beforeFloorIndex = null,
+    matchEditedMessages = false,
 } = {}) {
     const store = chatMetadata?.[METADATA_KEY];
     if (!store?.snapshots || !Array.isArray(chat) || chat.length === 0) return null;
@@ -426,12 +435,14 @@ export function resolveActiveSnapshot({
         const swipeId = normalizeSwipeId(msg);
         if (Array.isArray(msg.swipes) && swipeId >= msg.swipes.length) continue;
         const snap = store.snapshots[makeSnapshotKey(i, swipeId)];
-        if (snap && snap.directorText && Number(snap.schemaVersion || 1) >= STATE_SCHEMA_VERSION && snap.stale !== true) {
+        if (snap && snap.directorText
+            && Number(snap.schemaVersion || 1) >= STATE_SCHEMA_VERSION
+            && snap.stale !== true
+            && (!matchEditedMessages || snapshotMatchesMessage(snap, msg))) {
             return {
                 ...snap,
                 resolvedForBeforeFloor: maxExclusive,
-                fingerprintMatches: !snap.messageFingerprint
-                    || snap.messageFingerprint === computeMessageFingerprint(msg.mes),
+                fingerprintMatches: snapshotMatchesMessage(snap, msg),
             };
         }
     }
@@ -457,6 +468,21 @@ export function findLatestAssistantFloor(chat = []) {
         }
     }
     return -1;
+}
+
+export function shouldRunDirectorUpdate({ chat = [], previousSnapshot = null, targetFloor = -1, interval = 1, skipFirstMessage = false } = {}) {
+    const n = Math.floor(Number(interval));
+    const cadence = [1, 2, 3, 5, 10].includes(n) ? n : 1;
+    if (cadence === 1) return true;
+    if (!Array.isArray(chat) || !Number.isInteger(targetFloor) || targetFloor < 0) return false;
+    let firstFloor = Number.isInteger(previousSnapshot?.floorIndex) ? previousSnapshot.floorIndex + 1 : 0;
+    if (skipFirstMessage && firstFloor === 0 && targetFloor > 0) firstFloor = 1;
+    let assistantTurns = 0;
+    for (let i = firstFloor; i <= targetFloor && i < chat.length; i++) {
+        const message = chat[i];
+        if (message && !message.is_user && !message.is_system && String(message.mes ?? '').trim()) assistantTurns++;
+    }
+    return assistantTurns >= cadence;
 }
 
 export function extractSpoilerFreeRedAlert(snapshot, {

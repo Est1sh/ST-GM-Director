@@ -18,6 +18,7 @@ import {
     appendArchitectRetryFeedback,
 } from './architect-prompt.js';
 import {
+    computeMessageFingerprint,
     resolveActiveSnapshot,
     resolveRecentTimelineSnapshots,
     countConsecutiveLowScoreSnapshots,
@@ -119,7 +120,7 @@ export function evaluateArchitectBypass({
         return { bypass: true, reason: 'active_combat', normType, beforeFloor, userTurn: null };
     }
 
-    const userTurn = findTurnUserMessageBefore(liveChat, beforeFloor);
+    const userTurn = findTurnUserMessageBefore(liveChat, beforeFloor, { applyStRegex: false, settings: cfg });
     if (!userTurn) {
         return { bypass: true, reason: 'no_user_turn', normType, beforeFloor, userTurn: null };
     }
@@ -179,6 +180,25 @@ export function resolveArchitectRegenMode(cfg = {}) {
     return 'adaptive';
 }
 
+// Host worldbook loaders may not accept an AbortSignal. Bound the wait and
+// detach the result on cancellation so it cannot start a late API request.
+async function prepareContext(ctx, options, signal, timeoutSec) {
+    if (signal?.aborted) throw new DOMException('已取消', 'AbortError');
+    let timer;
+    let cancel;
+    const interruption = new Promise((_, reject) => {
+        cancel = () => reject(new DOMException('已取消', 'AbortError'));
+        signal?.addEventListener('abort', cancel, { once: true });
+        timer = setTimeout(() => reject(new Error('细纲上下文读取超时')), timeoutSec * 1000);
+    });
+    try {
+        return await Promise.race([interruption, buildArchitectContextBundle(ctx, options)]);
+    } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+    }
+}
+
 export async function executeChapterArchitectRun({
     ctx,
     cfg,
@@ -193,6 +213,7 @@ export async function executeChapterArchitectRun({
     loadWorldInfoFn = null,
     regexEngine = undefined,
     ejsApi = null,
+    onPreparing = null,
     onStart = null,
     onProgress = null,
     onRetry = null,
@@ -207,9 +228,31 @@ export async function executeChapterArchitectRun({
     const liveChat = Array.isArray(chat) ? chat : (Array.isArray(ctx?.chat) ? ctx.chat : []);
     const { normType, beforeFloor, userTurn } = bypassCheck;
     const expectedChatKey = ctx?.chatId ?? null;
+    const expectedLength = liveChat.length;
+    const useContextChat = liveChat === ctx?.chat;
+    const checkTurn = () => {
+        const currentId = typeof getLiveChatId === 'function' ? getLiveChatId() : ctx?.chatId;
+        if ((currentId ?? null) !== expectedChatKey) {
+            return { status: 'discarded', reason: 'chat_changed', blueprint: null };
+        }
+        if (signal?.aborted) {
+            onSkipped?.('已跳过单章细纲，直出正文', 'aborted');
+            return { status: 'aborted', reason: 'aborted', blueprint: null };
+        }
+        const currentChat = useContextChat ? ctx.chat : liveChat;
+        const msg = currentChat?.[userTurn.floorIndex];
+        if (currentChat?.length !== expectedLength || !msg?.is_user || msg.is_system
+            || String(msg.mes ?? '').trim() !== userTurn.rawText) {
+            onSkipped?.('本轮输入已变化，已跳过旧细纲', 'turn_changed');
+            return { status: 'skipped', reason: 'turn_changed', blueprint: null };
+        }
+        return null;
+    };
+    const invalid = checkTurn();
+    if (invalid) return invalid;
 
     const activeSnapshot = ctx?.chatMetadata
-        ? resolveActiveSnapshot({ chat: liveChat, chatMetadata: ctx.chatMetadata, beforeFloorIndex: beforeFloor })
+        ? resolveActiveSnapshot({ chat: liveChat, chatMetadata: ctx.chatMetadata, beforeFloorIndex: beforeFloor, matchEditedMessages: cfg.matchEditedSnapshots === true })
         : null;
     const mvuMaxChars = Number(cfg.mvuSummaryMaxChars ?? DEFAULT_MVU_SUMMARY_MAX_CHARS);
     const regenMode = resolveArchitectRegenMode(cfg);
@@ -232,7 +275,7 @@ export async function executeChapterArchitectRun({
 
     const preset = getActivePromptPreset(cfg);
     const recentSnaps = ctx?.chatMetadata
-        ? resolveRecentTimelineSnapshots({ chat: liveChat, chatMetadata: ctx.chatMetadata, beforeFloorIndex: beforeFloor, limit: 5 })
+        ? resolveRecentTimelineSnapshots({ chat: liveChat, chatMetadata: ctx.chatMetadata, beforeFloorIndex: beforeFloor, limit: 5, matchEditedMessages: cfg.matchEditedSnapshots === true })
         : [];
     const consecutiveLowCount = countConsecutiveLowScoreSnapshots(recentSnaps);
     const redAlertXml = extractSpoilerFreeRedAlert(activeSnapshot, {
@@ -242,7 +285,9 @@ export async function executeChapterArchitectRun({
     });
 
     try {
-        const bundle = await buildArchitectContextBundle(
+        const timeoutSec = Math.max(15, Math.min(180, Math.floor(Number(cfg.architectTimeoutSec) || 90)));
+        onPreparing?.({ model: effectiveModel, userTurn });
+        const bundle = await prepareContext(
             { ...ctx, chat: liveChat },
             {
                 settings: cfg,
@@ -250,14 +295,16 @@ export async function executeChapterArchitectRun({
                 redAlertXml,
                 readerFeedbackXml,
                 bookScaleHeader: preset?.wrappers?.bookScaleHeader || '',
-                userTurn,
                 beforeFloorIndex: beforeFloor,
                 loadWorldInfoFn,
                 regexEngine,
                 ejsApi,
             },
+            signal, timeoutSec,
         );
-        const contextFingerprint = computeArchitectContextFingerprint({
+        const changed = checkTurn();
+        if (changed) return changed;
+        const sourceFingerprint = computeArchitectContextFingerprint({
             chat: liveChat,
             userTurn,
             activeSnapshot,
@@ -273,6 +320,13 @@ export async function executeChapterArchitectRun({
             activePresetId: cfg.activePresetId || preset?.id || '',
         });
 
+        let messages = buildArchitectUserMessages(bundle, { settings: cfg, preset });
+        if (typeof expandMacrosFn === 'function') {
+            messages = messages.map(m => ({ ...m, content: expandMacrosFn(m.content) }));
+        }
+        // Include actual history, inline preset edits and macro values in adaptive reuse.
+        const contextFingerprint = `${sourceFingerprint}|${computeMessageFingerprint(JSON.stringify(messages))}`;
+
         // Adaptive snapshot check: reuse ONLY when ALL context elements (incl. worldbook, note, vars, mode, preset, words) match.
         if (isRegenOrSwipe && regenMode === 'adaptive' && ctx?.chatMetadata) {
             const existing = resolveBlueprintForUserMessage(ctx.chatMetadata, userTurn, {
@@ -285,19 +339,15 @@ export async function executeChapterArchitectRun({
 
         onStart?.({ model: effectiveModel, userTurn });
 
-        let messages = buildArchitectUserMessages(bundle, { settings: cfg, preset });
-        if (typeof expandMacrosFn === 'function') {
-            messages = messages.map(m => ({ ...m, content: expandMacrosFn(m.content) }));
-        }
-
         const archEffort = String(cfg.architectReasoningEffort || 'inherit').trim().toLowerCase();
         const architectApiCfg = {
             ...profile,
             model: effectiveModel,
+            responseFormat: cfg.responseFormat || 'xml',
             reasoningEffort: ['off', 'low', 'medium', 'high'].includes(archEffort) ? archEffort : (profile.reasoningEffort || 'off'),
             stream: cfg.stream !== false,
             maxTokens: Math.max(1024, Math.min(65536, Math.floor(Number(cfg.architectMaxTokens) || 32000))),
-            timeoutSec: Math.max(15, Math.min(180, Math.floor(Number(cfg.architectTimeoutSec) || 90))),
+            timeoutSec,
             autoRetryCount: Math.max(0, Math.min(2, Math.floor(Number(cfg.architectRetryCount) || 0))),
             temperature: Number.isFinite(Number(cfg.architectTemperature)) ? Number(cfg.architectTemperature) : 0.75,
             transportGuards: cfg.transportGuards || {},
@@ -319,21 +369,17 @@ export async function executeChapterArchitectRun({
                 rules: validationRules,
                 finishReason: meta?.finishReason || '',
                 maxTokens: meta?.maxTokens ?? architectApiCfg.maxTokens,
+                responseFormat: cfg.responseFormat,
             }),
-            onBuildRetryMessages: (baseMsgs, err, attempt) => appendArchitectRetryFeedback(baseMsgs, err?.issues || [err?.message], attempt),
+            onBuildRetryMessages: (baseMsgs, err, attempt) => appendArchitectRetryFeedback(baseMsgs, err?.issues || [err?.message], attempt, cfg.responseFormat),
             signal,
             getRequestHeaders: ctx?.getRequestHeaders,
             onProgress,
             onRetry,
         });
 
-        const liveChatId = typeof getLiveChatId === 'function' ? getLiveChatId() : (ctx?.chatId ?? null);
-        if (expectedChatKey !== null && liveChatId !== expectedChatKey) {
-            return { status: 'discarded', reason: 'chat_changed', blueprint: null };
-        }
-        if (signal?.aborted) {
-            return { status: 'aborted', reason: 'user_skipped', blueprint: null };
-        }
+        const stale = checkTurn();
+        if (stale) return stale;
 
         const saved = saveBlueprint(ctx.chatMetadata, {
             userFloorIndex: userTurn.floorIndex,
@@ -354,6 +400,8 @@ export async function executeChapterArchitectRun({
         await onSaved?.(saved, res, bundle);
         return { status: 'saved', reason: '', blueprint: saved, attempts: res.attempts, latencyMs: res.latencyMs };
     } catch (err) {
+        const stale = checkTurn();
+        if (stale) return stale;
         const msg = String(err?.message || err || '');
         const isAbort = Boolean(signal?.aborted || err?.name === 'AbortError' || msg.includes('已取消'));
         if (isAbort) {

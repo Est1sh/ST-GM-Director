@@ -3,6 +3,7 @@
  */
 
 import { assemblePresetSystemPrompt, getActivePromptPreset } from './prompt-presets.js';
+import { buildResponseFormatInstruction, extractTolerantXmlTag, normalizeResponseFormat, parseArchitectJson } from './response-format.js';
 
 const ARCHITECT_REFUSAL_RE = /(?:抱歉[，,\s]*我无法|我不能(?:满足|协助|生成|提供|撰写)|作为(?:一名|一个)?\s*(?:AI|人工智能|语言模型)|无法(?:满足|处理|生成).{0,16}(?:请求|内容|安全|政策)|I['’]?m\s+sorry,?\s+I\s+can(?:not|'t)|I\s+cannot\s+(?:fulfill|comply|assist|generate|create)|As\s+an\s+AI\b|violates?\s+(?:my|our|the)\s+(?:safety|content|usage)\s+polic)/i;
 const ARCHITECT_HOLLOW_RE = /(?:(?:内容|剧情|方案|结果|细节|后续)待定(?=[，。；\n\s]|$)|^待定(?=[，。；\n\s]|$)|同上|此处略|敬请期待|继续深锁|请自行补充|\bTBD\b|\bTODO\b|placeholder)/im;
@@ -57,7 +58,9 @@ export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, 
     const minBp = bpRange.min;
     const maxBp = bpRange.max;
     const isAutopilot = settings.narrativeMode === 'autopilot';
-    const systemPrompt = isAutopilot ? `${baseSystemPrompt}\n${AUTOPILOT_STAGE_B_OVERRIDE}` : baseSystemPrompt;
+    const responseFormat = normalizeResponseFormat(settings.responseFormat);
+    let systemPrompt = isAutopilot ? `${baseSystemPrompt}\n${AUTOPILOT_STAGE_B_OVERRIDE}` : baseSystemPrompt;
+    const formatInstruction = buildResponseFormatInstruction('B', responseFormat);
 
     const sections = [
         `【任务模式：单章细纲精排 STAGE B】请仅针对接下来这一单章，输出约 ${minBp}~${maxBp} 字紧凑纯骨架 <chapter_blueprint>...</chapter_blueprint>（不给过往章节打分、不重写全卷大纲、不透传后台底牌）。`,
@@ -136,6 +139,7 @@ export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, 
     return [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: sections.join('\n\n') },
+        { role: 'system', content: `【宿主最终输出协议｜${responseFormat.toUpperCase()}】\n${formatInstruction}` },
     ];
 }
 
@@ -193,7 +197,7 @@ export function validateArchitectBlueprint(innerText, rules = {}) {
     };
 }
 
-export function parseArchitectResponse(rawContent, { reasoningText = '', rules = {}, finishReason = '', maxTokens = null } = {}) {
+export function parseArchitectResponse(rawContent, { reasoningText = '', rules = {}, finishReason = '', maxTokens = null, responseFormat = 'xml' } = {}) {
     const rawOriginal = String(rawContent ?? '').trim();
     const raw = rawOriginal.replace(/<think\b[^>]*>[\s\S]*?<\/think\s*>/gi, '').trim();
     if (!raw) {
@@ -216,21 +220,35 @@ export function parseArchitectResponse(rawContent, { reasoningText = '', rules =
         throw err;
     }
     const unwrapped = stripOuterCodeFences(raw);
-    if (ARCHITECT_REFUSAL_RE.test(unwrapped) && !/<chapter_blueprint\b/i.test(unwrapped)) {
+    const foundXmlBlueprint = extractTolerantXmlTag(unwrapped, 'chapter_blueprint').found;
+    if (ARCHITECT_REFUSAL_RE.test(unwrapped) && !foundXmlBlueprint) {
         const err = new Error('单章细纲触发模型拒答，已拦截丢弃');
         err.isValidationError = true;
         err.isRefusal = true;
         err.issues = ['模型拒答或安全拒绝'];
         throw err;
     }
-    const tagMatch = /<chapter_blueprint\b[^>]*>([\s\S]*?)<\/chapter_blueprint\s*>/i.exec(unwrapped);
-    if (!tagMatch && !rules.lenient) {
-        const err = new Error('缺少完整闭合的 <chapter_blueprint>...</chapter_blueprint> 标签');
+    let blueprintText = '';
+    if (normalizeResponseFormat(responseFormat) !== 'xml') {
+        try {
+            blueprintText = parseArchitectJson(unwrapped).trim();
+        } catch (error) {
+            const err = new Error(`JSON 回复结构无效（${error.message}）`);
+            err.isValidationError = true;
+            err.issues = [error.message];
+            throw err;
+        }
+    }
+    const xmlBlueprint = normalizeResponseFormat(responseFormat) === 'xml'
+        ? extractTolerantXmlTag(unwrapped, 'chapter_blueprint')
+        : null;
+    if (normalizeResponseFormat(responseFormat) === 'xml' && !xmlBlueprint?.found && !rules.lenient) {
+        const err = new Error('未找到 <chapter_blueprint> 标签内容');
         err.isValidationError = true;
-        err.issues = ['缺少完整闭合的 <chapter_blueprint>...</chapter_blueprint> 标签'];
+        err.issues = ['未找到 <chapter_blueprint> 标签内容'];
         throw err;
     }
-    const blueprintText = String(tagMatch ? tagMatch[1] : unwrapped).trim();
+    if (normalizeResponseFormat(responseFormat) === 'xml') blueprintText = String(xmlBlueprint?.content || (rules.lenient ? unwrapped : '')).trim();
     const check = validateArchitectBlueprint(blueprintText, rules);
     if (!check.ok) {
         const err = new Error(`单章细纲未通过校验：${check.issues.join('；')}`);
@@ -247,7 +265,7 @@ export function parseArchitectResponse(rawContent, { reasoningText = '', rules =
     };
 }
 
-export function appendArchitectRetryFeedback(baseMessages = [], issues = [], attempt = 1) {
+export function appendArchitectRetryFeedback(baseMessages = [], issues = [], attempt = 1, responseFormat = 'xml') {
     const list = (Array.isArray(issues) ? issues : [String(issues || '格式不符')])
         .map(s => String(s || '').trim())
         .filter(Boolean);
@@ -255,7 +273,9 @@ export function appendArchitectRetryFeedback(baseMessages = [], issues = [], att
         `【系统格式校验退回 · 第 ${attempt} 次修正重试】`,
         '上一版输出未通过单章细纲校验，原因如下：',
         ...list.map((item, idx) => `${idx + 1}. ${item}`),
-        '请仅输出单一完整闭合的 <chapter_blueprint>...</chapter_blueprint> 块，不加代码块围栏或寒暄说明。',
+        normalizeResponseFormat(responseFormat) === 'xml'
+            ? '请仅输出单一完整闭合的 <chapter_blueprint>...</chapter_blueprint> 块，不加代码块围栏或寒暄说明。'
+            : '请只输出合法 JSON 对象，完整包含字符串字段 chapter_blueprint，不要输出 Markdown 代码围栏或其他字段。',
     ].join('\n');
 
     const cloned = baseMessages.map(m => ({ ...m }));

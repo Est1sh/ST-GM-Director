@@ -5,6 +5,7 @@
 
 import { VERDICTS } from './state-store.js';
 import { assemblePresetSystemPrompt, getActivePromptPreset } from './prompt-presets.js';
+import { buildResponseFormatInstruction, extractTolerantXmlTag, normalizeResponseFormat, parseDirectorJson } from './response-format.js';
 
 export const DIRECTOR_SECTION_DEFS = Object.freeze([
     { num: 1, label: '后台深锁·卷级主支线与三层钩子', minChars: 100 },
@@ -58,7 +59,9 @@ export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, p
     const activePreset = preset || getActivePromptPreset(settings);
     const baseSystemPrompt = assemblePresetSystemPrompt(activePreset, 'stageA');
     const isAutopilot = settings.narrativeMode === 'autopilot';
-    const systemPrompt = isAutopilot ? `${baseSystemPrompt}\n${AUTOPILOT_STAGE_A_OVERRIDE}` : baseSystemPrompt;
+    const responseFormat = normalizeResponseFormat(settings.responseFormat);
+    let systemPrompt = isAutopilot ? `${baseSystemPrompt}\n${AUTOPILOT_STAGE_A_OVERRIDE}` : baseSystemPrompt;
+    const formatInstruction = buildResponseFormatInstruction('A', responseFormat);
 
     const modeNoteMap = {
         genesis: '【任务模式：开局预推 GENESIS】请依据角色卡、世界书与已有开篇正文，搭建首份实心、立体、零空壳的 <gm_director>（含外部自主势力 + [X/Y] 时钟 + 主支线与长中短钩子；空白开局给中性起步分）。',
@@ -127,55 +130,13 @@ export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, p
     return [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: sections.join('\n\n') },
+        { role: 'system', content: `【宿主最终输出协议｜${responseFormat.toUpperCase()}】\n${formatInstruction}` },
     ];
 }
 
 function extractTag(text, tagName) {
-    const src = String(text ?? '');
-    let searchSrc = src;
-    if (tagName.toLowerCase() === 'gm_director') {
-        const auditCloseRe = /<\/director_audit\s*>/gi;
-        let lastAuditCloseEnd = -1;
-        let am;
-        while ((am = auditCloseRe.exec(src)) !== null) {
-            lastAuditCloseEnd = am.index + am[0].length;
-        }
-        if (lastAuditCloseEnd >= 0) {
-            const afterAudit = src.slice(lastAuditCloseEnd);
-            if (/<gm_director\b[^>]*>[\s\S]*?<\/gm_director\s*>/i.test(afterAudit)) {
-                searchSrc = afterAudit;
-            }
-        }
-    }
-    const isGmDirector = tagName.toLowerCase() === 'gm_director';
-    const openRe = new RegExp(`<${tagName}\\b[^>]*>`, 'gi');
-    const closeRe = new RegExp(`<\\/${tagName}\\s*>`, 'gi');
-    const opens = [];
-    const closes = [];
-    let om;
-    while ((om = openRe.exec(searchSrc)) !== null) {
-        opens.push({ index: om.index, end: om.index + om[0].length });
-    }
-    let cm;
-    while ((cm = closeRe.exec(searchSrc)) !== null) {
-        closes.push({ index: cm.index, end: cm.index + cm[0].length });
-    }
-    if (opens.length === 0 || closes.length === 0) return '';
-    const lastClose = closes[closes.length - 1];
-    if (isGmDirector) {
-        const firstOpen = opens[0];
-        if (lastClose.index < firstOpen.end) return '';
-        return searchSrc.slice(firstOpen.end, lastClose.index).trim();
-    }
-    let pickedOpen = null;
-    for (let i = opens.length - 1; i >= 0; i--) {
-        if (opens[i].end <= lastClose.index) {
-            pickedOpen = opens[i];
-            break;
-        }
-    }
-    if (!pickedOpen) return '';
-    return searchSrc.slice(pickedOpen.end, lastClose.index).trim();
+    const tags = ['rebuild_verdict', 'appeal_score', 'dropoff_risk', 'director_audit', 'gm_director'];
+    return extractTolerantXmlTag(text, tagName, tags).content;
 }
 
 export function normalizeVerdict(raw, mode = 'auto') {
@@ -186,13 +147,15 @@ export function normalizeVerdict(raw, mode = 'auto') {
     return VERDICTS.KEEP_EVOLVE;
 }
 
-export function appendValidationRetryFeedback(messages, issues = [], attempt = 1) {
+export function appendValidationRetryFeedback(messages, issues = [], attempt = 1, responseFormat = 'xml') {
     if (!Array.isArray(messages) || messages.length === 0) return messages;
     const list = (Array.isArray(issues) && issues.length > 0) ? issues : ['输出格式或栏位不完整'];
     const notice = [
         `【系统格式校验退回 · 第 ${attempt} 次重试】`,
         `上一次输出未通过校验：${list.join('；')}。`,
-        '请重新完整输出全部 5 枚闭合顶层标签（<rebuild_verdict>、<appeal_score>、<dropoff_risk>、<director_audit> 1.~5.、<gm_director> [1.]~[6.] 且含 [X/Y] 外部势力时钟）。',
+        normalizeResponseFormat(responseFormat) === 'xml'
+            ? '请重新完整输出全部 5 枚闭合顶层标签（<rebuild_verdict>、<appeal_score>、<dropoff_risk>、<director_audit> 1.~5.、<gm_director> [1.]~[6.] 且含 [X/Y] 外部势力时钟）。'
+            : '请只输出合法 JSON 对象，完整包含 rebuild_verdict、appeal_score、dropoff_risk、director_audit、gm_director 五个字段；正文保留 1.~5. 审计和 [1.]~[6.] 导演栏位及 [X/Y] 时钟。',
     ].join('\n');
 
     const cloned = messages.map(m => ({ ...m }));
@@ -231,6 +194,7 @@ export function parseAndValidateDirectorResponse(rawText, {
     lenient = false,
     finishReason = '',
     maxTokens = null,
+    responseFormat = 'xml',
 } = {}) {
     const rawOriginal = String(rawText ?? '').trim();
     const raw = rawOriginal.replace(/<think\b[^>]*>[\s\S]*?<\/think\s*>/gi, '').trim();
@@ -257,14 +221,24 @@ export function parseAndValidateDirectorResponse(rawText, {
     const fr = String(finishReason || '').trim().toLowerCase();
     const rLen = String(reasoningText ?? '').trim().length;
     const maxLabel = Number.isFinite(Number(maxTokens)) && Number(maxTokens) > 0 ? String(Math.floor(Number(maxTokens))) : '当前';
-    for (const tag of requiredTags) {
-        const openRe = new RegExp(`<${tag}\\b[^>]*>`, 'i');
-        const closeRe = new RegExp(`<\\/${tag}\\s*>`, 'i');
-        if (!openRe.test(raw) || !closeRe.test(raw)) {
-            if (!lenient) issues.push(`缺少完整闭合的 <${tag}>...</${tag}>`);
+    if (normalizeResponseFormat(responseFormat) !== 'xml') {
+        try {
+            const value = parseDirectorJson(raw);
+            extracted.rebuild_verdict = value.rebuild_verdict;
+            extracted.appeal_score = String(value.appeal_score);
+            extracted.dropoff_risk = value.dropoff_risk;
+            extracted.director_audit = value.director_audit;
+            extracted.gm_director = value.gm_director;
+        } catch (error) {
+            throw new DirectorValidationError(`JSON 回复结构无效（${error.message}）`, [error.message]);
+        }
+    } else for (const tag of requiredTags) {
+        const extractedTag = extractTolerantXmlTag(raw, tag, requiredTags);
+        if (!extractedTag.found) {
+            if (!lenient) issues.push(`未找到 <${tag}> 标签内容`);
             extracted[tag] = '';
         } else {
-            extracted[tag] = extractTag(raw, tag);
+            extracted[tag] = extractedTag.content;
         }
     }
 

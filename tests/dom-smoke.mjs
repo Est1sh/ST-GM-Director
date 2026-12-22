@@ -229,6 +229,7 @@ class MiniElement extends MiniNode {
     get children() { return this.childNodes.filter(c => c.nodeType === 1); }
     get innerHTML() { return this.textContent; }
     set innerHTML(html) {
+        if (this.tagName === 'SELECT') this._value = undefined;
         this.childNodes = [];
         if (html) parseHtmlInto(this, String(html));
     }
@@ -315,6 +316,19 @@ class MiniElement extends MiniNode {
         return out;
     }
     querySelector(sel) {
+        if (/^#[\w-]+$/.test(sel)) {
+            const id = sel.slice(1);
+            const find = node => {
+                for (const child of node.childNodes) {
+                    if (child.nodeType !== 1) continue;
+                    if (child.id === id) return child;
+                    const nested = find(child);
+                    if (nested) return nested;
+                }
+                return null;
+            };
+            return find(this);
+        }
         return this.querySelectorAll(sel)[0] || null;
     }
 }
@@ -359,6 +373,13 @@ function copyDirRecursive(src, dst) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function main() {
+    const timers = new Set();
+    const nativeTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (...args) => {
+        const handle = nativeTimeout(...args);
+        timers.add(handle);
+        return handle;
+    };
     const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'st-gmdp-smoke-'));
     try {
         const extDir = path.join(tmpBase, 'public', 'scripts', 'extensions', 'third-party', 'ST-GM-Director');
@@ -564,6 +585,29 @@ async function main() {
         assert.ok(enabledToggle && enabledToggle.getAttribute('role') === 'switch', 'prominent injection toggle missing');
         assert.equal(enabledToggle.getAttribute('aria-checked'), 'true');
         const autorunToggle = doc.getElementById('st-gmdp-autorun');
+        const responseFormatSelect = doc.getElementById('st-gmdp-response-format');
+        responseFormatSelect.value = 'json';
+        responseFormatSelect.dispatchEvent({ type: 'change', bubbles: true, target: responseFormatSelect });
+        assert.equal(extensionSettings.st_gm_director_public.responseFormat, 'json', 'JSON response mode did not persist');
+        responseFormatSelect.value = 'json_object';
+        responseFormatSelect.dispatchEvent({ type: 'change', bubbles: true, target: responseFormatSelect });
+        assert.equal(extensionSettings.st_gm_director_public.responseFormat, 'json_object', 'JSON Object response mode did not persist');
+        responseFormatSelect.value = 'xml';
+        responseFormatSelect.dispatchEvent({ type: 'change', bubbles: true, target: responseFormatSelect });
+        const directorInterval = doc.getElementById('st-gmdp-director-interval');
+        directorInterval.value = '3';
+        directorInterval.dispatchEvent({ type: 'change', bubbles: true, target: directorInterval });
+        assert.equal(extensionSettings.st_gm_director_public.directorUpdateInterval, 3, 'director cadence did not persist');
+        directorInterval.value = '1';
+        directorInterval.dispatchEvent({ type: 'change', bubbles: true, target: directorInterval });
+        const matchEditedToggle = doc.getElementById('st-gmdp-match-edited');
+        assert.ok(matchEditedToggle && !matchEditedToggle.checked
+            && extensionSettings.st_gm_director_public.matchEditedSnapshots === false,
+            'edited-snapshot strict mode must default off');
+        matchEditedToggle.click();
+        assert.equal(extensionSettings.st_gm_director_public.matchEditedSnapshots, true, 'edited-snapshot strict mode did not enable');
+        matchEditedToggle.click();
+        assert.equal(extensionSettings.st_gm_director_public.matchEditedSnapshots, false, 'edited-snapshot strict mode did not disable');
         autorunToggle.click();
         assert.equal(extensionSettings.st_gm_director_public.autoRunAfterTurn, false);
         assert.equal(autorunToggle.getAttribute('aria-checked'), 'false');
@@ -588,6 +632,114 @@ async function main() {
         regenAlwaysBtn.click();
         assert.equal(extensionSettings.st_gm_director_public.architectRegenMode, 'always');
 
+        const { edition } = await import(pathToFileURL(path.join(extDir, 'src', 'edition.js')).href);
+        const byId = suffix => doc.getElementById(`${edition.ui}-${suffix}`);
+        const change = (id, value) => {
+            const el = byId(id);
+            el.value = value;
+            el.dispatchEvent({ type: 'change', bubbles: true });
+        };
+        const tab = name => doc.querySelector(`.${edition.ui}-nav-btn[data-tab="${name}"]`).click();
+        const failures = [];
+        const check = (condition, label) => { if (!condition) failures.push(label); };
+
+        // A second pull finishes after switching profiles. Neither the old list nor its late response belongs to the new profile.
+        byId('pull-models').click();
+        change('prof-select', profSel.options[0].value);
+        await sleep(0);
+        for (const id of ['model-picker', 'arch-model-picker']) {
+            check(byId(`${id}-wrap`).classList.contains('is-hidden') && !byId(id).options.some(o => o.value === 'gemini-2.5-pro'), `${id} kept models from another profile`);
+        }
+        check(byId('model-list').options.length === 0, 'old model suggestions survived profile switch');
+
+        // Exercise the entry point, transport, metadata and actual host injection together.
+        const cfg = extensionSettings[edition.settingsKey];
+        const originalSettings = structuredClone(cfg);
+        const mockFetch = globalThis.fetch;
+        const runStageB = async type => {
+            eventSource.emit('GENERATION_STARTED', type);
+            await globalThis[edition.interceptor](ctx.chat, 0, null, type);
+        };
+        Object.assign(cfg, {
+            enabled: true, chapterArchitectEnabled: true, injectPosition: 'in_chat', lenientParsing: true,
+            apiProfiles: [{ id: 'mock', model: 'mock', apiUrl: 'https://mock.invalid' }],
+            activeProfileId: 'mock', architectRetryCount: 0, autoRetryCount: 0,
+        });
+        let sends = 0;
+        globalThis.fetch = async () => {
+            sends++;
+            return new Response(JSON.stringify({ choices: [{ message: { content: '<chapter_blueprint>TEST_BLUEPRINT</chapter_blueprint>' } }] }));
+        };
+        await runStageB('regenerate');
+        const injected = () => extensionPrompts.get(edition.settingsKey)?.val || '';
+        assert.ok(Object.keys(ctx.chatMetadata[edition.settingsKey].blueprints).length, 'blueprint was not stored');
+        assert.ok(injected().includes('TEST_BLUEPRINT'), 'fresh blueprint missing from native injection');
+        cfg.architectRegenMode = 'reuse';
+        cfg.injectPosition = 'preset_slot';
+        await runStageB('swipe');
+        const payload = { type: 'swipe', messages: [{ role: 'user', content: cfg.presetSlotToken.repeat(2) }, { role: 'assistant', content: 'tail' }] };
+        const api = globalThis[edition.apiName];
+        api.injectPresetSlotIntoPayload(payload);
+        api.injectPresetSlotIntoPayload(payload);
+        assert.equal(sends, 1);
+        assert.equal(payload.messages[0].content.split('TEST_BLUEPRINT').length, 2);
+        assert.equal(payload.messages.at(-1).content, 'tail');
+        cfg.tailPrefillRegex = 'LOCK';
+        const systemOnly = { type: 'swipe', messages: [
+            { role: 'system', content: 'prefix' },
+            { role: 'system', content: [{ type: 'text', text: 'LOCK' }] },
+            { role: 'assistant', content: 'tail' },
+        ] };
+        api.injectPresetSlotIntoPayload(systemOnly);
+        assert.ok(systemOnly.messages[1].content.includes('TEST_BLUEPRINT'));
+        assert.equal(systemOnly.messages[2].content[0].text, 'LOCK');
+        cfg.injectPosition = 'in_chat';
+        cfg.architectRegenMode = 'always';
+        const ready = listeners.get('CHAT_COMPLETION_SETTINGS_READY')[0];
+        const records = process.env.DIRECTOR_TEST_PAYLOAD
+            ? JSON.parse(fs.readFileSync(process.env.DIRECTOR_TEST_PAYLOAD, 'utf8')).messages
+            : [{ role: 'system', content: 'prefix' }, { role: 'user', content: [{ type: 'text', text: 'request' }] }];
+        const originals = [...records, { role: 'system', content: 'tail lock' }, { role: 'assistant', content: 'prefill' }];
+        const late = { type: 'regenerate', messages: structuredClone(originals) };
+        eventSource.emit('GENERATION_STARTED', late.type);
+        await ready(late);
+        await ready(late);
+        assert.equal(sends, 2);
+        const additions = late.messages.filter(m => String(m.content).includes('TEST_BLUEPRINT'));
+        assert.equal(additions.length, 1, 'settings-ready fallback missed the assembled request');
+        assert.deepEqual(late.messages.filter(m => !additions.includes(m)), originals);
+        assert.deepEqual(late.messages.slice(-2), originals.slice(-2));
+        globalThis.fetch = async () => new Response('offline', { status: 503 });
+        await runStageB('regenerate');
+        assert.ok(!injected().includes('TEST_BLUEPRINT'), 'failed generation reused the previous blueprint');
+        const originalText = ctx.chat[2].mes;
+        globalThis.fetch = async () => {
+            ctx.chat[2].mes = 'edited while waiting';
+            return new Response(JSON.stringify({ choices: [{ message: { content: '<gm_director>STALE_RESULT</gm_director>' } }] }));
+        };
+        assert.equal(await api.runDirector({ mode: 'auto' }), null, 'late Stage A response accepted after editing');
+        assert.ok(!JSON.stringify(ctx.chatMetadata).includes('STALE_RESULT'));
+        ctx.chat[2].mes = originalText;
+        globalThis.fetch = mockFetch;
+        Object.assign(cfg, originalSettings);
+
+        const advanced = { 'min-words': '2200', 'max-words': '3500', turns: '17', pos: 'in_prompt' };
+        for (const [id, value] of Object.entries(advanced)) change(id, value);
+        tab('overview');
+        for (const [id, value] of Object.entries(advanced)) check(byId(`ov-${id}`).value === value, `overview mismatch: ${id}`);
+
+        const { saveSnapshot } = await import(pathToFileURL(path.join(extDir, 'src', 'state-store.js')).href);
+        saveSnapshot(chatMetaA, { floorIndex: 2, directorText: 'CHAT A SNAPSHOT' });
+        tab('spoiler');
+        byId('unlock-btn').click();
+        byId('confirm-backdrop').querySelector('[data-act="confirm"]').click();
+        assert.ok(byId('dir-editor').textContent.includes('CHAT A SNAPSHOT'));
+        globalThis.__setMockChatId('chat-B');
+        eventSource.emit('CHAT_CHANGED');
+        check(byId('unlock-btn') && !byId('dir-editor') && !byId('spoiler-area').textContent.includes('CHAT A SNAPSHOT'), 'previous chat editor is still visible');
+        globalThis.__setMockChatId('chat-A');
+        eventSource.emit('CHAT_CHANGED');
+
         // 5. Cross-chat debounce cancellation
         doc.querySelector('.st-gmdp-nav-btn[data-tab="notes"]').click();
         const noteText = doc.getElementById('st-gmdp-note-text');
@@ -599,12 +751,16 @@ async function main() {
         assert.equal(chatMetaB.st_gm_director_public?.readerNote?.content || '', '', 'debounced chat-A note leaked into chat-B');
 
         // 6. import-cfg hardening (prototype pollution + null profile + bad numeric)
+        tab('settings');
+        change('temp', '1.2');
         const cfgFile = doc.getElementById('st-gmdp-cfg-file');
         cfgFile.files = [{
             async text() {
                 return JSON.stringify({
                     settings: {
-                        __proto__: { polluted: true },
+                        ['__proto__']: { polluted: true },
+                        showFloatingOrb: false,
+                        stream: false,
                         unknownJunkKey: 'nope',
                         temperature: 0,
                         historyTurns: 'NaN',
@@ -650,6 +806,26 @@ async function main() {
         assert.equal(doc.getElementById('st-gmdp-tg-esc-str').disabled, true, '完全关闭 must re-disable escape range');
         assert.equal(doc.getElementById('st-gmdp-tg-pad').value, '0', '完全关闭 must reset padding to 0');
 
+        check(!byId('modal-backdrop').classList.contains('is-hidden'), 'settings import closed the modal');
+        check(byId('temp').value === '0' && byId('turns').value === '10' && !byId('stream').checked, 'imported form values out of sync');
+        check(byId('orb-wrap').classList.contains('is-hidden'), 'imported orb setting ignored');
+
+        tab('presets');
+        const { exportPresetJson } = await import(pathToFileURL(path.join(extDir, 'src', 'prompt-presets.js')).href);
+        const template = JSON.parse(exportPresetJson(extensionSettings[edition.settingsKey].promptPresets[0]));
+        for (const name of ['First copy', 'Second copy']) {
+            const file = byId('preset-file');
+            file.files = [{ async text() { return JSON.stringify({ ...template, id: 'my_custom_preset', name }); } }];
+            file.dispatchEvent({ type: 'change', bubbles: true });
+            await sleep(0);
+        }
+        const settings = extensionSettings[edition.settingsKey];
+        const copies = settings.promptPresets.filter(p => ['First copy', 'Second copy'].includes(p.name));
+        const selected = settings.promptPresets.find(p => p.id === settings.activePresetId);
+        check(new Set(copies.map(p => p.id)).size === 2 && selected?.name === 'Second copy'
+            && byId('preset-select').value === selected.id, 'second import is shadowed by first copy');
+        assert.deepEqual(failures, [], 'UI state regressions');
+
         // 6b. Always-visible runtime log button & floating log drawer
         const openLogsBtn = doc.getElementById('st-gmdp-open-logs');
         const logWin = doc.getElementById('st-gmdp-log-win');
@@ -665,10 +841,12 @@ async function main() {
 
         // 7. Close modal via #st-gmdp-close
         doc.getElementById('st-gmdp-close').click();
-        assert.equal(bd.classList.contains('is-hidden'), true, '#st-gmdp-close failed to close modal');
+        assert.equal(byId('modal-backdrop').classList.contains('is-hidden'), true, '#st-gmdp-close failed to close modal');
 
-        console.log('PASS dom-smoke: real index.js init, all tabs, sticky, theme, pull-models picker, test-api, temp=0, cross-chat debounce, import hardening, close');
+        console.log('PASS dom-smoke: real index.js init, all tabs, sticky, theme, pull-models picker, test-api, temp=0, cross-chat debounce, spoiler relock, model isolation, quick controls, import refresh and collisions, close');
     } finally {
+        globalThis.setTimeout = nativeTimeout;
+        for (const handle of timers) clearTimeout(handle);
         fs.rmSync(tmpBase, { recursive: true, force: true });
     }
 }
