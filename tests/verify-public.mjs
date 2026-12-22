@@ -81,7 +81,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.0.3');
+    assert.equal(manifest.version, '1.0.4');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -254,6 +254,10 @@ test('index.js regression gates: turn-note survival, debounce, AbortController, 
     assert.equal(cleanMessageProse('<tag[1]>x</tag[1]>正文', { settings: { skipBlockTags: 'tag[1], (broken*' } }), '<tag[1]>x</tag[1]>正文', 'invalid tag regex metacharacters must not throw');
     assert.equal(cleanMessageProse('<custom_skip>secret</custom_skip>正文', { settings: { skipBlockTags: 'custom_skip' } }), '正文', 'valid custom skip tag must be stripped');
     assert.equal(parseSseLine('data: {"choices":[{"delta":{"content":[{"type":"text","text":"A"},{"type":"text","text":"B"}]}}]}').contentChunk, 'AB', 'SSE array content must flatten');
+    assert.equal(parseSseLine('data: {"choices":[{"delta":{},"finish_reason":"length"}]}').finishReason, 'length', 'SSE finish_reason must be captured');
+    assert.ok(idx.includes('data-maxtok-preset="60000"'), 'index.js must provide 60000 quick maxTokens preset button');
+    assert.ok(idx.includes('maxTokens: 32000'), 'default maxTokens must be 32000');
+    assert.ok(idx.includes('architectMaxTokens: 8192'), 'default architectMaxTokens must be 8192');
 });
 
 // 4. Stage A strict & lenient parser + configurable inspection rules
@@ -295,6 +299,19 @@ test('stage A parser: strict validation, escalation guard, and lenient fallback'
     assert.equal(healthStrict.offscreenLeaks, 1);
     assert.equal(healthStrict.bareProtagLeaks, 1);
 
+    // Empty response diagnostics must expose finish_reason / reasoning exhaustion / content_filter
+    assert.throws(
+        () => parseAndValidateDirectorResponse('', { finishReason: 'length', reasoningText: '思'.repeat(50), maxTokens: 12288 }),
+        err => err.message.includes('finish_reason=length') && err.message.includes('思考=50字') && err.message.includes('12288'),
+    );
+    assert.throws(
+        () => parseAndValidateDirectorResponse('', { finishReason: 'content_filter' }),
+        err => err.message.includes('content_filter'),
+    );
+    assert.throws(
+        () => parseAndValidateDirectorResponse('<think>only thought</think>'),
+        err => err.message.includes('<think>'),
+    );
     // Low score <=4 rejects KEEP_EVOLVE
     assert.throws(() => parseAndValidateDirectorResponse(
         validSample.replace('<appeal_score>8</appeal_score>', '<appeal_score>4</appeal_score>'),

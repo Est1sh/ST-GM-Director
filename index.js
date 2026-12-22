@@ -110,8 +110,8 @@ const DEFAULT_SETTINGS = Object.freeze({
     architectProfileId: '', // empty = inherit activeProfileId
     architectModel: '', // empty = inherit profile model
     temperature: 0.7,
-    maxTokens: 12288,
-    timeoutSec: 150,
+    maxTokens: 32000,
+    timeoutSec: 240,
     stream: true,
     autoRetryCount: 2,
     historyTurns: 10,
@@ -163,8 +163,8 @@ const DEFAULT_SETTINGS = Object.freeze({
 
     // Stage B pre-send architect
     chapterArchitectEnabled: false,
-    architectMaxTokens: 4096,
-    architectTimeoutSec: 60,
+    architectMaxTokens: 8192,
+    architectTimeoutSec: 90,
     architectRetryCount: 0,
     architectTemperature: 0.75,
     architectReuseOnRegenerate: false,
@@ -932,11 +932,13 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
         };
 
         const res = await callDirectorWithRetry(apiCfg, messages, {
-            validateAndParse: (content, reasoning) => parseAndValidateDirectorResponse(content, {
+            validateAndParse: (content, reasoning, meta) => parseAndValidateDirectorResponse(content, {
                 mode: effectiveMode,
                 reasoningText: reasoning,
                 previousAppealScore: previousSnapshot?.appealScore ?? null,
                 lenient: Boolean(cfg.lenientParsing),
+                finishReason: meta?.finishReason || '',
+                maxTokens: meta?.maxTokens ?? cfg.maxTokens,
             }),
             onBuildRetryMessages: (baseMsgs, err, attempt) => appendValidationRetryFeedback(baseMsgs, err?.issues || [err?.message], attempt),
             signal: ctrl.signal,
@@ -2205,6 +2207,13 @@ function mountFloatingModal() {
                                         <input type="number" id="st-gmdp-maxtok" min="512" max="128000" step="512" value="${cfg.maxTokens}" title="max_tokens" />
                                         <input type="number" id="st-gmdp-timeout" min="15" max="600" value="${cfg.timeoutSec}" title="超时秒数" />
                                     </div>
+                                    <div class="st-gmdp-hint" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;">
+                                        <span>思考模型快捷额度：</span>
+                                        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-maxtok-preset="16384">16K</button>
+                                        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-maxtok-preset="32000">32K</button>
+                                        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-maxtok-preset="60000">60K</button>
+                                        <span>（Gemini 等重思考建议 32K~60K；旧模型遇 400 选 16K）</span>
+                                    </div>
                                 </div>
                                 <div class="st-gmdp-field">
                                     <label>读取历史楼层数（1~50）</label>
@@ -2282,7 +2291,7 @@ function mountFloatingModal() {
                                     <div class="st-gmdp-triple-grid">
                                         <input type="number" id="st-gmdp-arch-retry" min="0" max="2" value="${cfg.architectRetryCount}" />
                                         <input type="number" id="st-gmdp-arch-timeout" min="15" max="180" value="${cfg.architectTimeoutSec}" />
-                                        <input type="number" id="st-gmdp-arch-maxtok" min="1024" max="32000" step="512" value="${cfg.architectMaxTokens}" />
+                                        <input type="number" id="st-gmdp-arch-maxtok" min="1024" max="65536" step="512" value="${cfg.architectMaxTokens}" />
                                     </div>
                                 </div>
                                 <div class="st-gmdp-field">
@@ -2491,14 +2500,24 @@ function mountFloatingModal() {
     bindVal('#st-gmdp-tail-re', 'tailPrefillRegex', v => String(v || '').trim());
     bindVal('#st-gmdp-retry', 'autoRetryCount', v => Math.max(0, Math.min(5, Math.floor(Number(v) || 0))));
     bindVal('#st-gmdp-temp', 'temperature', v => parseFinite(v, 0.7, 0, 2));
-    bindVal('#st-gmdp-maxtok', 'maxTokens', v => Math.max(512, Math.min(128000, Math.floor(Number(v) || 8192))));
-    bindVal('#st-gmdp-timeout', 'timeoutSec', v => Math.max(15, Math.min(600, Math.floor(Number(v) || 120))));
+    bindVal('#st-gmdp-maxtok', 'maxTokens', v => Math.max(512, Math.min(128000, Math.floor(parseFinite(v, 32000, 512, 128000)))));
+    bindVal('#st-gmdp-timeout', 'timeoutSec', v => Math.max(15, Math.min(600, Math.floor(parseFinite(v, 240, 15, 600)))));
+    bd.querySelectorAll('[data-maxtok-preset]').forEach(btn => btn.addEventListener('click', () => {
+        const val = Number(btn.dataset.maxtokPreset);
+        if (!Number.isFinite(val)) return;
+        const s = getSettings();
+        s.maxTokens = val;
+        const el = bd.querySelector('#st-gmdp-maxtok');
+        if (el) el.value = String(val);
+        saveSettings();
+        showTopToast('ready', `最大输出 Token 已设为 ${val}`, '已即时保存', { autoHideMs: 2200 });
+    }));
     bindVal('#st-gmdp-turns', 'historyTurns', v => Math.max(1, Math.min(50, Math.floor(Number(v) || 10))));
     bindVal('#st-gmdp-arch-prof-select', 'architectProfileId', String);
     bindVal('#st-gmdp-arch-model', 'architectModel', v => String(v || '').trim());
     bindVal('#st-gmdp-arch-retry', 'architectRetryCount', v => Math.max(0, Math.min(2, Math.floor(Number(v) || 0))));
     bindVal('#st-gmdp-arch-timeout', 'architectTimeoutSec', v => Math.max(15, Math.min(180, Math.floor(Number(v) || 60))));
-    bindVal('#st-gmdp-arch-maxtok', 'architectMaxTokens', v => Math.max(1024, Math.min(32000, Math.floor(Number(v) || 4096))));
+    bindVal('#st-gmdp-arch-maxtok', 'architectMaxTokens', v => Math.max(1024, Math.min(65536, Math.floor(parseFinite(v, 8192, 1024, 65536)))));
     bindVal('#st-gmdp-combat-start', 'combatStartRegex', v => String(v || '').trim());
     bindVal('#st-gmdp-combat-end', 'combatEndRegex', v => String(v || '').trim());
     bindVal('#st-gmdp-ooc-var', 'oocVariableName', v => String(v || '').trim());
@@ -2832,7 +2851,7 @@ function mountFloatingModal() {
                 } else if (k === 'blueprintIdealMaxChars') {
                     s.blueprintIdealMaxChars = Math.floor(parseFinite(v, DEFAULT_SETTINGS.blueprintIdealMaxChars, 300, 20000));
                 } else if (k === 'architectMaxTokens') {
-                    s.architectMaxTokens = Math.floor(parseFinite(v, DEFAULT_SETTINGS.architectMaxTokens, 1024, 32000));
+                    s.architectMaxTokens = Math.floor(parseFinite(v, DEFAULT_SETTINGS.architectMaxTokens, 1024, 65536));
                 } else if (k === 'architectTimeoutSec') {
                     s.architectTimeoutSec = Math.floor(parseFinite(v, DEFAULT_SETTINGS.architectTimeoutSec, 15, 180));
                 } else if (k === 'architectRetryCount') {

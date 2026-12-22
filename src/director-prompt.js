@@ -184,10 +184,26 @@ export function parseAndValidateDirectorResponse(rawText, {
     reasoningText = '',
     previousAppealScore = null,
     lenient = false,
+    finishReason = '',
+    maxTokens = null,
 } = {}) {
-    const raw = String(rawText ?? '').replace(/<think\b[^>]*>[\s\S]*?<\/think\s*>/gi, '').trim();
+    const rawOriginal = String(rawText ?? '').trim();
+    const raw = rawOriginal.replace(/<think\b[^>]*>[\s\S]*?<\/think\s*>/gi, '').trim();
     if (!raw) {
-        throw new DirectorValidationError('外部导演返回空响应', ['返回内容为空']);
+        const fr = String(finishReason || '').trim().toLowerCase();
+        const rLen = String(reasoningText ?? '').trim().length;
+        const maxLabel = Number.isFinite(Number(maxTokens)) && Number(maxTokens) > 0 ? String(Math.floor(Number(maxTokens))) : '当前';
+        let detail = '';
+        if (fr === 'content_filter') {
+            detail = 'finish_reason=content_filter，上游触发内容审核拦截';
+        } else if (fr === 'length' || rLen > 0) {
+            detail = `finish_reason=${fr || 'none'}，思考=${rLen}字，可能 maxTokens=${maxLabel} 被思考耗尽（建议切 60000 档或降 reasoning_effort）`;
+        } else if (rawOriginal.length > 0) {
+            detail = `原始=${rawOriginal.length}字，全部在 <think> 标签内`;
+        } else {
+            detail = `finish_reason=${fr || 'none'}，上游返回 0 字正文（可能为空包/限流或审核静默拦截）`;
+        }
+        throw new DirectorValidationError(`外部导演返回空响应（${detail}）`, [detail]);
     }
 
     const requiredTags = ['rebuild_verdict', 'appeal_score', 'dropoff_risk', 'director_audit', 'gm_director'];

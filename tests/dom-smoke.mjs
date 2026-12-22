@@ -552,11 +552,16 @@ async function main() {
         const toastTitle = doc.getElementById('st-gmdp-toast')?.querySelector('.st-gmdp-toast-title')?.textContent || '';
         assert.ok(toastTitle.includes('成功'), `expected test API success toast, got: ${toastTitle}`);
 
-        // 4. temperature = 0 persists as 0 (not 0.7)
+        // 4. temperature = 0 persists as 0 (not 0.7) & maxTokens 60K quick preset works
         const tempInput = doc.getElementById('st-gmdp-temp');
         tempInput.value = '0';
         tempInput.dispatchEvent({ type: 'change', bubbles: true, target: tempInput });
         assert.equal(extensionSettings.st_gm_director_public.temperature, 0, 'temperature=0 reverted to 0.7');
+        const btn60k = doc.querySelector('[data-maxtok-preset="60000"]');
+        assert.ok(btn60k, '60K quick preset button missing');
+        btn60k.click();
+        assert.equal(extensionSettings.st_gm_director_public.maxTokens, 60000, '60K quick preset did not update maxTokens');
+        assert.equal(doc.getElementById('st-gmdp-maxtok').value, '60000', '60K quick preset did not sync input');
 
         // 5. Cross-chat debounce cancellation
         doc.querySelector('.st-gmdp-nav-btn[data-tab="notes"]').click();

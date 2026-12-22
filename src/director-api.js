@@ -170,8 +170,10 @@ export function extractContentAndReasoningFromJson(data) {
     const choice = data.choices?.[0];
     let content = '';
     let reasoning = '';
+    let finishReason = '';
 
     if (choice) {
+        if (typeof choice.finish_reason === 'string') finishReason = choice.finish_reason;
         if (typeof choice.message?.content === 'string') content = choice.message.content;
         else if (Array.isArray(choice.message?.content)) {
             content = choice.message.content.map(p => (typeof p === 'string' ? p : p?.text ?? '')).join('');
@@ -187,7 +189,7 @@ export function extractContentAndReasoningFromJson(data) {
         content = data.content;
     }
 
-    return { content: content.trim(), reasoning: reasoning.trim() };
+    return { content: content.trim(), reasoning: reasoning.trim(), finishReason };
 }
 
 export function parseSseLine(line) {
@@ -224,7 +226,8 @@ export function parseSseLine(line) {
                 : typeof msgObj?.reasoning === 'string'
                     ? msgObj.reasoning
                     : '';
-    return { done: false, contentChunk, reasoningChunk };
+    const finishReason = typeof json?.choices?.[0]?.finish_reason === 'string' ? json.choices[0].finish_reason : '';
+    return { done: false, contentChunk, reasoningChunk, finishReason };
 }
 
 export async function readSseDirectorStream(resp, { onProgress = null } = {}) {
@@ -237,6 +240,7 @@ export async function readSseDirectorStream(resp, { onProgress = null } = {}) {
     let buf = '';
     let content = '';
     let reasoning = '';
+    let finishReason = '';
     let finished = false;
 
     const handleLine = line => {
@@ -244,6 +248,7 @@ export async function readSseDirectorStream(resp, { onProgress = null } = {}) {
         if (!parsed || parsed.done) return;
         if (parsed.reasoningChunk) reasoning += parsed.reasoningChunk;
         if (parsed.contentChunk) content += parsed.contentChunk;
+        if (parsed.finishReason) finishReason = parsed.finishReason;
         if ((parsed.reasoningChunk || parsed.contentChunk) && typeof onProgress === 'function') {
             try {
                 onProgress({ contentChars: content.length, reasoningChars: reasoning.length });
@@ -271,7 +276,7 @@ export async function readSseDirectorStream(resp, { onProgress = null } = {}) {
         if (!finished) reader.cancel().catch(() => {});
     }
 
-    return { content: content.trim(), reasoning: reasoning.trim() };
+    return { content: content.trim(), reasoning: reasoning.trim(), finishReason };
 }
 
 export async function fetchDirectorModels({
@@ -354,7 +359,7 @@ export async function fetchDirectorModels({
 export async function testDirectorConnection(config, { getRequestHeaders = null, fetchImpl = fetch } = {}) {
     const startAt = Date.now();
     const res = await singleGenerateCall(
-        { ...config, maxTokens: 512, stream: false, timeoutSec: Math.min(30, Number(config.timeoutSec) || 25) },
+        { ...config, maxTokens: 1024, reasoningEffort: 'off', stream: false, timeoutSec: Math.min(30, Number(config.timeoutSec) || 25) },
         [{ role: 'user', content: 'Ping. Reply with OK.' }],
         { getRequestHeaders, fetchImpl },
     );
@@ -472,7 +477,11 @@ export async function callDirectorWithRetry(config, messages, {
                 fetchImpl,
             });
             const parsed = typeof validateAndParse === 'function'
-                ? validateAndParse(result.content, result.reasoning)
+                ? validateAndParse(result.content, result.reasoning, {
+                    finishReason: result.finishReason || '',
+                    maxTokens: config.maxTokens,
+                    reasoningChars: (result.reasoning || '').length,
+                })
                 : result;
             return {
                 parsed,
