@@ -171,6 +171,14 @@ export function shouldTriggerArchitectInSettingsReady({
     return { run: true, reason: '', resolvedType };
 }
 
+export function resolveArchitectRegenMode(cfg = {}) {
+    const raw = String(cfg?.architectRegenMode || '').trim().toLowerCase();
+    if (raw === 'adaptive' || raw === 'always' || raw === 'reuse') return raw;
+    if (cfg?.architectReuseOnRegenerate === true) return 'adaptive';
+    if (cfg?.architectReuseOnRegenerate === false) return 'adaptive';
+    return 'adaptive';
+}
+
 export async function executeChapterArchitectRun({
     ctx,
     cfg,
@@ -204,20 +212,14 @@ export async function executeChapterArchitectRun({
         ? resolveActiveSnapshot({ chat: liveChat, chatMetadata: ctx.chatMetadata, beforeFloorIndex: beforeFloor })
         : null;
     const mvuMaxChars = Number(cfg.mvuSummaryMaxChars ?? DEFAULT_MVU_SUMMARY_MAX_CHARS);
-    const contextFingerprint = computeArchitectContextFingerprint({
-        chat: liveChat,
-        userTurn,
-        activeSnapshot,
-        includeMvu: cfg.includeMvu !== false,
-        mvuMaxChars,
-    });
+    const regenMode = resolveArchitectRegenMode(cfg);
+    const isRegenOrSwipe = normType === 'regenerate' || normType === 'swipe';
 
-    if ((normType === 'regenerate' || normType === 'swipe') && cfg.architectReuseOnRegenerate && ctx?.chatMetadata) {
-        const existing = resolveBlueprintForUserMessage(ctx.chatMetadata, userTurn, {
-            expectedContextFingerprint: contextFingerprint,
-        });
-        if (existing) {
-            return { status: 'reused', reason: 'reuse_on_regenerate', blueprint: existing };
+    // Fast path for explicit 'reuse' mode: reuse by userTurn alone without rebuilding full worldbook context.
+    if (isRegenOrSwipe && regenMode === 'reuse' && ctx?.chatMetadata) {
+        const existingFast = resolveBlueprintForUserMessage(ctx.chatMetadata, userTurn, {});
+        if (existingFast) {
+            return { status: 'reused', reason: 'reuse_always', blueprint: existingFast };
         }
     }
 
@@ -239,8 +241,6 @@ export async function executeChapterArchitectRun({
         mode: cfg.auditFeedbackMode || 'auto',
     });
 
-    onStart?.({ model: effectiveModel, userTurn });
-
     try {
         const bundle = await buildArchitectContextBundle(
             { ...ctx, chat: liveChat },
@@ -257,6 +257,33 @@ export async function executeChapterArchitectRun({
                 ejsApi,
             },
         );
+        const contextFingerprint = computeArchitectContextFingerprint({
+            chat: liveChat,
+            userTurn,
+            activeSnapshot,
+            includeMvu: cfg.includeMvu !== false,
+            mvuMaxChars,
+            worldbookText: bundle.worldbookBundle?.text || '',
+            cardSummary: bundle.cardSummary || '',
+            personaSummary: bundle.personaSummary || '',
+            readerFeedbackXml: bundle.readerFeedbackXml || '',
+            targetWordLabel: bundle.targetWordRange?.label || '',
+            narrativeMode: cfg.narrativeMode || 'immersive',
+            activePresetId: cfg.activePresetId || preset?.id || '',
+        });
+
+        // Adaptive snapshot check: reuse ONLY when ALL context elements (incl. worldbook, note, vars, mode, preset, words) match.
+        if (isRegenOrSwipe && regenMode === 'adaptive' && ctx?.chatMetadata) {
+            const existing = resolveBlueprintForUserMessage(ctx.chatMetadata, userTurn, {
+                expectedContextFingerprint: contextFingerprint,
+            });
+            if (existing) {
+                return { status: 'reused', reason: 'reuse_adaptive_match', blueprint: existing };
+            }
+        }
+
+        onStart?.({ model: effectiveModel, userTurn });
+
         let messages = buildArchitectUserMessages(bundle, { settings: cfg, preset });
         if (typeof expandMacrosFn === 'function') {
             messages = messages.map(m => ({ ...m, content: expandMacrosFn(m.content) }));
@@ -268,7 +295,7 @@ export async function executeChapterArchitectRun({
             model: effectiveModel,
             reasoningEffort: ['off', 'low', 'medium', 'high'].includes(archEffort) ? archEffort : (profile.reasoningEffort || 'off'),
             stream: cfg.stream !== false,
-            maxTokens: Math.max(1024, Math.min(65536, Math.floor(Number(cfg.architectMaxTokens) || 8192))),
+            maxTokens: Math.max(1024, Math.min(65536, Math.floor(Number(cfg.architectMaxTokens) || 32000))),
             timeoutSec: Math.max(15, Math.min(180, Math.floor(Number(cfg.architectTimeoutSec) || 90))),
             autoRetryCount: Math.max(0, Math.min(2, Math.floor(Number(cfg.architectRetryCount) || 0))),
             temperature: Number.isFinite(Number(cfg.architectTemperature)) ? Number(cfg.architectTemperature) : 0.75,

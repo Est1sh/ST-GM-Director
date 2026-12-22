@@ -182,11 +182,12 @@ const DEFAULT_SETTINGS = Object.freeze({
     // Stage B pre-send architect
     chapterArchitectEnabled: false,
     architectReasoningEffort: 'inherit', // inherit | off | low | medium | high
-    architectMaxTokens: 8192,
+    architectMaxTokens: 32000,
     architectTimeoutSec: 90,
     architectRetryCount: 0,
     architectTemperature: 0.75,
-    architectReuseOnRegenerate: false,
+    architectRegenMode: 'adaptive', // adaptive | always | reuse
+    architectReuseOnRegenerate: false, // legacy compatibility field
     architectSkipInCombat: false,
     combatStartRegex: '',
     combatEndRegex: '',
@@ -1415,6 +1416,18 @@ function renderOverviewAndOrb() {
     ovNarrBtns.forEach(btn => btn.classList.toggle('is-active', btn.dataset.narrativeMode === curNarr));
     const curAudit = cfg.auditFeedbackMode === 'always' || cfg.auditFeedbackMode === 'never' ? cfg.auditFeedbackMode : 'auto';
     modalRootEl.querySelectorAll('[data-audit-mode]').forEach(btn => btn.classList.toggle('is-active', btn.dataset.auditMode === curAudit));
+    const curRegen = ['adaptive', 'always', 'reuse'].includes(cfg.architectRegenMode) ? cfg.architectRegenMode : 'adaptive';
+    modalRootEl.querySelectorAll('[data-arch-regen]').forEach(btn => btn.classList.toggle('is-active', btn.dataset.archRegen === curRegen));
+    modalRootEl.querySelectorAll('[data-arch-toggle]').forEach(btn => btn.classList.toggle('is-active', (btn.dataset.archToggle === 'on') === Boolean(cfg.chapterArchitectEnabled)));
+    const regenDescEl = modalRootEl.querySelector('#st-gmdp-arch-regen-desc');
+    if (regenDescEl) {
+        const rmMap = {
+            adaptive: '每次生成细纲都留完整快照：Input / 上一楼正文 / 大纲 / 变量 / 世界书 / 角色卡 / 便签 / 字数 / 模式 / 预设，只要任意一项改过就必重抽；都没改就秒复用省钱省时间。',
+            always: '每次重新生成或 Swipe 都强制重新撰写全新细纲，用来刷不同剧情走向。',
+            reuse: '同一楼同 Input 下尽量复用已有细纲（只刷正文文笔最省 Token）。',
+        };
+        regenDescEl.textContent = rmMap[curRegen];
+    }
     const auditDescEl = modalRootEl.querySelector('#st-gmdp-ov-audit-desc');
     if (auditDescEl) {
         const descMap = {
@@ -2368,6 +2381,15 @@ function mountFloatingModal() {
                                     </div>
                                 </div>
                                 <div class="st-gmdp-field st-gmdp-span-3">
+                                    <label>细纲重抽策略（重新生成 / Swipe 时）</label>
+                                    <div class="st-gmdp-segmented is-wide" role="group" aria-label="细纲重抽策略">
+                                        <button type="button" class="st-gmdp-seg-btn ${(cfg.architectRegenMode || 'adaptive') === 'adaptive' ? 'is-active' : ''}" data-arch-regen="adaptive">智能复用（推荐）</button>
+                                        <button type="button" class="st-gmdp-seg-btn ${cfg.architectRegenMode === 'always' ? 'is-active' : ''}" data-arch-regen="always">总是重抽</button>
+                                        <button type="button" class="st-gmdp-seg-btn ${cfg.architectRegenMode === 'reuse' ? 'is-active' : ''}" data-arch-regen="reuse">总是复用</button>
+                                    </div>
+                                    <div class="st-gmdp-hint" id="st-gmdp-arch-regen-desc" style="margin-top:4px;">每次生成细纲都留完整快照：Input / 上一楼正文 / 大纲 / 变量 / 世界书 / 角色卡 / 便签 / 字数 / 模式 / 预设，只要任意一项改过就必重抽；都没改就秒复用省钱省时间。</div>
+                                </div>
+                                <div class="st-gmdp-field st-gmdp-span-3">
                                     <label>上轮长评（&lt;director_audit&gt;）注入策略（含主模型与 Stage B，0 剧透后台底牌）</label>
                                     <div class="st-gmdp-segmented is-wide" id="st-gmdp-ov-audit-mode" role="group" aria-label="上轮长评注入策略">
                                         <button type="button" class="st-gmdp-seg-btn ${(cfg.auditFeedbackMode || 'auto') === 'auto' ? 'is-active' : ''}" data-audit-mode="auto">自动红警（推荐）</button>
@@ -2724,13 +2746,6 @@ function mountFloatingModal() {
                                         <input type="number" id="st-gmdp-maxtok" min="512" max="128000" step="512" value="${cfg.maxTokens}" title="max_tokens" />
                                         <input type="number" id="st-gmdp-timeout" min="15" max="600" value="${cfg.timeoutSec}" title="超时秒数" />
                                     </div>
-                                    <div class="st-gmdp-hint" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;">
-                                        <span>思考模型快捷额度：</span>
-                                        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-maxtok-preset="16384">16K</button>
-                                        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-maxtok-preset="32000">32K</button>
-                                        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-maxtok-preset="60000">60K</button>
-                                        <span>（Gemini 等重思考建议 32K~60K；旧模型遇 400 选 16K）</span>
-                                    </div>
                                 </div>
                                 <div class="st-gmdp-field">
                                     <label>读取历史楼层数（1~50）</label>
@@ -2752,18 +2767,21 @@ function mountFloatingModal() {
 
                         <div class="st-gmdp-card">
                             <div class="st-gmdp-card-head">
-                                <span class="st-gmdp-card-title">Stage B · 发包前单章细纲（开关与额度）</span>
-                                <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;">
-                                    <input type="checkbox" id="st-gmdp-arch-enabled" ${cfg.chapterArchitectEnabled ? 'checked' : ''} /> 开启单章细纲
-                                </label>
+                                <span class="st-gmdp-card-title">Stage B · 发包前单章细纲</span>
+                                <span class="st-gmdp-pill">默认沿用上方主 API 连接</span>
                             </div>
-                            <div class="st-gmdp-hint" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                                <span>Stage B 额度：</span>
-                                <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-arch-maxtok-preset="8192">8K</button>
-                                <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-arch-maxtok-preset="16384">16K</button>
-                                <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-arch-maxtok-preset="32000">32K</button>
-                                <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-arch-maxtok-preset="60000">60K</button>
-                                <span>（报错/超时自动跳过不卡对话）</span>
+                            <div class="st-gmdp-segmented is-wide" role="group" aria-label="发包前单章细纲开关">
+                                <button type="button" class="st-gmdp-seg-btn ${cfg.chapterArchitectEnabled ? 'is-active' : ''}" data-arch-toggle="on">已开启（发消息前先写细纲）</button>
+                                <button type="button" class="st-gmdp-seg-btn ${!cfg.chapterArchitectEnabled ? 'is-active' : ''}" data-arch-toggle="off">已关闭（直出正文）</button>
+                            </div>
+                            <div class="st-gmdp-hint">默认直接继承上方 API 地址、密钥、模型与思考强度（输出上限默认 32000，如需微调可在下方高级设置里改）；报错或超时会自动跳过，绝不卡框。</div>
+                            <div class="st-gmdp-field" style="margin-top:4px;">
+                                <label>重新生成 / Swipe 时要不要重抽细纲</label>
+                                <div class="st-gmdp-segmented is-wide" role="group" aria-label="重新生成细纲策略">
+                                    <button type="button" class="st-gmdp-seg-btn ${(cfg.architectRegenMode || 'adaptive') === 'adaptive' ? 'is-active' : ''}" data-arch-regen="adaptive">智能复用（改快照必重抽）</button>
+                                    <button type="button" class="st-gmdp-seg-btn ${cfg.architectRegenMode === 'always' ? 'is-active' : ''}" data-arch-regen="always">总是重抽</button>
+                                    <button type="button" class="st-gmdp-seg-btn ${cfg.architectRegenMode === 'reuse' ? 'is-active' : ''}" data-arch-regen="reuse">总是复用</button>
+                                </div>
                             </div>
                         </div>
 
@@ -2818,7 +2836,6 @@ function mountFloatingModal() {
                                 <div class="st-gmdp-divider"></div>
                                 <div class="st-gmdp-card-title">Stage B 高级参数与战斗/场外跳过正则</div>
                                 <div class="st-gmdp-check-row">
-                                    <label><input type="checkbox" id="st-gmdp-arch-reuse" ${cfg.architectReuseOnRegenerate ? 'checked' : ''} /> 重抽时复用未变细纲</label>
                                     <label><input type="checkbox" id="st-gmdp-arch-skip-combat" ${cfg.architectSkipInCombat ? 'checked' : ''} /> 按正则跳过战斗回合</label>
                                 </div>
                                 <div class="st-gmdp-field-grid-3">
@@ -3140,9 +3157,26 @@ function mountFloatingModal() {
 
     bindCheck('#st-gmdp-enabled', 'enabled', () => { applyExtensionPrompt(null); renderOverviewAndOrb(); });
     bindCheck('#st-gmdp-autorun', 'autoRunAfterTurn');
-    bindCheck('#st-gmdp-arch-quick', 'chapterArchitectEnabled', v => { const el = bd.querySelector('#st-gmdp-arch-enabled'); if (el) el.checked = v; applyExtensionPrompt(null); renderOverviewAndOrb(); });
-    bindCheck('#st-gmdp-arch-enabled', 'chapterArchitectEnabled', v => { const el = bd.querySelector('#st-gmdp-arch-quick'); if (el) el.checked = v; applyExtensionPrompt(null); renderOverviewAndOrb(); });
-    bindCheck('#st-gmdp-arch-reuse', 'architectReuseOnRegenerate');
+    bd.querySelectorAll('[data-arch-toggle]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const on = btn.dataset.archToggle === 'on';
+            const s = getSettings();
+            s.chapterArchitectEnabled = on;
+            const q = bd.querySelector('#st-gmdp-arch-quick');
+            if (q) q.checked = on;
+            saveSettings(); applyExtensionPrompt(null); renderOverviewAndOrb();
+        });
+    });
+    bd.querySelectorAll('[data-arch-regen]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const mode = ['adaptive', 'always', 'reuse'].includes(btn.dataset.archRegen) ? btn.dataset.archRegen : 'adaptive';
+            const s = getSettings();
+            s.architectRegenMode = mode;
+            s.architectReuseOnRegenerate = mode !== 'always';
+            saveSettings(); renderOverviewAndOrb();
+        });
+    });
+    bindCheck('#st-gmdp-arch-quick', 'chapterArchitectEnabled', () => { applyExtensionPrompt(null); renderOverviewAndOrb(); });
     bindCheck('#st-gmdp-arch-skip-combat', 'architectSkipInCombat');
     bindCheck('#st-gmdp-note-to-a', 'readerNoteToStageA');
     bindCheck('#st-gmdp-note-to-b', 'readerNoteToStageB');
@@ -3273,33 +3307,13 @@ function mountFloatingModal() {
     bindVal('#st-gmdp-temp', 'temperature', v => parseFinite(v, 0.7, 0, 2));
     bindVal('#st-gmdp-maxtok', 'maxTokens', v => Math.max(512, Math.min(128000, Math.floor(parseFinite(v, 32000, 512, 128000)))));
     bindVal('#st-gmdp-timeout', 'timeoutSec', v => Math.max(15, Math.min(600, Math.floor(parseFinite(v, 240, 15, 600)))));
-    bd.querySelectorAll('[data-maxtok-preset]').forEach(btn => btn.addEventListener('click', () => {
-        const val = Number(btn.dataset.maxtokPreset);
-        if (!Number.isFinite(val)) return;
-        const s = getSettings();
-        s.maxTokens = val;
-        const el = bd.querySelector('#st-gmdp-maxtok');
-        if (el) el.value = String(val);
-        saveSettings();
-        showTopToast('ready', `最大输出 Token 已设为 ${val}`, '已即时保存', { autoHideMs: 2200 });
-    }));
     bindVal('#st-gmdp-turns', 'historyTurns', v => Math.max(1, Math.min(50, Math.floor(Number(v) || 10))));
     bindVal('#st-gmdp-arch-prof-select', 'architectProfileId', String);
     bindVal('#st-gmdp-arch-model', 'architectModel', v => String(v || '').trim());
     bindVal('#st-gmdp-arch-effort', 'architectReasoningEffort', v => (['off', 'low', 'medium', 'high'].includes(v) ? v : 'inherit'));
     bindVal('#st-gmdp-arch-retry', 'architectRetryCount', v => Math.max(0, Math.min(2, Math.floor(Number(v) || 0))));
     bindVal('#st-gmdp-arch-timeout', 'architectTimeoutSec', v => Math.max(15, Math.min(180, Math.floor(Number(v) || 90))));
-    bindVal('#st-gmdp-arch-maxtok', 'architectMaxTokens', v => Math.max(1024, Math.min(65536, Math.floor(parseFinite(v, 8192, 1024, 65536)))));
-    bd.querySelectorAll('[data-arch-maxtok-preset]').forEach(btn => btn.addEventListener('click', () => {
-        const val = Number(btn.dataset.archMaxtokPreset);
-        if (!Number.isFinite(val)) return;
-        const s = getSettings();
-        s.architectMaxTokens = val;
-        const el = bd.querySelector('#st-gmdp-arch-maxtok');
-        if (el) el.value = String(val);
-        saveSettings();
-        showTopToast('ready', `Stage B MaxTok 已设为 ${val}`, '已即时保存', { autoHideMs: 2200 });
-    }));
+    bindVal('#st-gmdp-arch-maxtok', 'architectMaxTokens', v => Math.max(1024, Math.min(65536, Math.floor(parseFinite(v, 32000, 1024, 65536)))));
     bindVal('#st-gmdp-combat-start', 'combatStartRegex', v => String(v || '').trim());
     bindVal('#st-gmdp-combat-end', 'combatEndRegex', v => String(v || '').trim());
     bindVal('#st-gmdp-ooc-var', 'oocVariableName', v => String(v || '').trim());
@@ -3628,6 +3642,8 @@ function mountFloatingModal() {
                     s.transportGuards = normalizeTransportGuards(v);
                 } else if (k === 'narrativeMode') {
                     s.narrativeMode = v === 'autopilot' ? 'autopilot' : 'immersive';
+                } else if (k === 'architectRegenMode') {
+                    s.architectRegenMode = ['adaptive', 'always', 'reuse'].includes(v) ? v : 'adaptive';
                 } else if (k === 'temperature') {
                     s.temperature = parseFinite(v, DEFAULT_SETTINGS.temperature, 0, 2);
                 } else if (k === 'maxTokens') {

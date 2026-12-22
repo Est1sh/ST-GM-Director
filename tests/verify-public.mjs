@@ -99,7 +99,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.2.1');
+    assert.equal(manifest.version, '1.2.2');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -299,9 +299,11 @@ test('index.js regression gates: turn-note survival, debounce, AbortController, 
     assert.equal(cleanMessageProse('<custom_skip>secret</custom_skip>正文', { settings: { skipBlockTags: 'custom_skip' } }), '正文', 'valid custom skip tag must be stripped');
     assert.equal(parseSseLine('data: {"choices":[{"delta":{"content":[{"type":"text","text":"A"},{"type":"text","text":"B"}]}}]}').contentChunk, 'AB', 'SSE array content must flatten');
     assert.equal(parseSseLine('data: {"choices":[{"delta":{},"finish_reason":"length"}]}').finishReason, 'length', 'SSE finish_reason must be captured');
-    assert.ok(idx.includes('data-maxtok-preset="60000"'), 'index.js must provide 60000 quick maxTokens preset button');
+    assert.equal(idx.includes('data-maxtok-preset='), false, 'quick maxTokens preset clutter must be removed');
+    assert.equal(idx.includes('data-arch-maxtok-preset='), false, 'Stage B quick maxTokens preset clutter must be removed');
     assert.ok(idx.includes('maxTokens: 32000'), 'default maxTokens must be 32000');
-    assert.ok(idx.includes('architectMaxTokens: 8192'), 'default architectMaxTokens must be 8192');
+    assert.ok(idx.includes('architectMaxTokens: 32000'), 'default architectMaxTokens must be 32000');
+    assert.ok(idx.includes("architectRegenMode: 'adaptive'"), 'default architectRegenMode must be adaptive');
     // v1.0.6 failure details UI & privacy isolation gate
     assert.ok(idx.includes('id="st-gmdp-failure-details"') && idx.includes('stageALastFailureMeta'), 'v1.0.6 failure inspector or meta missing');
     assert.ok(idx.includes('id="st-gmdp-advanced-details"'), 'v1.0.7 advanced settings must be folded inside <details>');
@@ -974,6 +976,106 @@ test('v1.2.1 Copy-on-Write preset protection & upgrade backup', () => {
     const idxSrc = fs.readFileSync(path.join(ROOT, 'index.js'), 'utf8');
     assert.ok(idxSrc.includes('ensureEditableActivePreset') && idxSrc.includes('一键恢复原版') && idxSrc.includes('另存为副本并保存'));
 });
+
+// 9g. v1.2.2 full-context blueprint snapshot fingerprint & adaptive / always / reuse regen modes
+const { computeArchitectContextFingerprint: computeFullFp } = await import('../src/context-builder.js');
+const { executeChapterArchitectRun: runArchV122, resolveArchitectRegenMode } = await import('../src/architect-runner.js');
+await (async () => {
+    const testName = 'v1.2.2 full-context blueprint fingerprint & adaptive/always/reuse modes';
+    assert.equal(resolveArchitectRegenMode({ architectRegenMode: 'always' }), 'always');
+    assert.equal(resolveArchitectRegenMode({ architectRegenMode: 'reuse' }), 'reuse');
+    assert.equal(resolveArchitectRegenMode({ architectRegenMode: 'adaptive' }), 'adaptive');
+    assert.equal(resolveArchitectRegenMode({}), 'adaptive');
+
+    const baseArgs = {
+        chat: [{ is_user: false, mes: '上一楼正文' }, { is_user: true, mes: '推门' }],
+        userTurn: { floorIndex: 1, fingerprint: '2:abc', rawText: '推门' },
+        activeSnapshot: { key: '0::0', updatedAt: 1, directorText: 'GM' },
+        worldbookText: '旧世界书设定',
+        cardSummary: '旧卡',
+        personaSummary: '旧人设',
+        readerFeedbackXml: '',
+        targetWordLabel: '1000~2000 字',
+        narrativeMode: 'immersive',
+        activePresetId: 'full_serialized',
+    };
+    const fp0 = computeFullFp(baseArgs);
+    assert.notEqual(computeFullFp({ ...baseArgs, worldbookText: '新世界书设定' }), fp0, 'worldbook edit must invalidate fingerprint');
+    assert.notEqual(computeFullFp({ ...baseArgs, readerFeedbackXml: '<reader_feedback_board>改甜一点</reader_feedback_board>' }), fp0, 'reader note change must invalidate fingerprint');
+    assert.notEqual(computeFullFp({ ...baseArgs, cardSummary: '新卡' }), fp0, 'card change must invalidate fingerprint');
+    assert.notEqual(computeFullFp({ ...baseArgs, personaSummary: '新人设' }), fp0, 'persona change must invalidate fingerprint');
+    assert.notEqual(computeFullFp({ ...baseArgs, targetWordLabel: '4000~6000 字' }), fp0, 'word range change must invalidate fingerprint');
+    assert.notEqual(computeFullFp({ ...baseArgs, narrativeMode: 'autopilot' }), fp0, 'narrativeMode change must invalidate fingerprint');
+    assert.notEqual(computeFullFp({ ...baseArgs, activePresetId: 'dark_realism' }), fp0, 'preset switch must invalidate fingerprint');
+
+    // End-to-end adaptive vs always vs reuse on regenerate (with real bound character worldbook!)
+    let wbContent = '初始世界书';
+    let apiCalls = 0;
+    let wbCalls = 0;
+    const fakeLoadWb = async () => {
+        wbCalls++;
+        return {
+            entries: { 1: { uid: 1, content: wbContent, constant: true, disable: false } },
+        };
+    };
+    const fakeApi = async () => {
+        apiCalls++;
+        return {
+            parsed: { blueprintText: `[拍子与潮汐]\n第${apiCalls}版`, reasoningText: '', sectionsPresent: 5, sectionsTotal: 5 },
+            attempts: 1,
+            latencyMs: 5,
+        };
+    };
+    const meta = {};
+    const makeCtx = () => ({
+        chatId: 'c1',
+        characterId: 0,
+        characters: [{ name: 'HeroCard', data: { extensions: { world: 'BookA' } } }],
+        chatMetadata: meta,
+        chat: [
+            { is_user: false, mes: '开场白足够长。'.repeat(25) },
+            { is_user: true, mes: '推门进去看看' },
+            { is_user: false, mes: '待重抽楼' },
+        ],
+    });
+    const baseCfg = {
+        enabled: true,
+        chapterArchitectEnabled: true,
+        architectRegenMode: 'adaptive',
+        apiProfiles: [{ id: 'default', apiUrl: 'https://api.example.com/v1', apiKey: 'k', model: 'm' }],
+        activeProfileId: 'default',
+        includeCharacterWorldbook: true,
+        includeCard: false,
+        includePersona: false,
+        includeMvu: false,
+        applyStRegex: false,
+    };
+    // 1. First generate -> calls API
+    const r1 = await runArchV122({ ctx: makeCtx(), cfg: baseCfg, type: 'regenerate', callApiFn: fakeApi, loadWorldInfoFn: fakeLoadWb });
+    assert.equal(r1.status, 'saved');
+    assert.equal(apiCalls, 1);
+    assert.ok(wbCalls >= 1, 'worldbook loader must actually be invoked');
+    // 2. Same context in adaptive -> reused (0 API call)
+    const r2 = await runArchV122({ ctx: makeCtx(), cfg: baseCfg, type: 'regenerate', callApiFn: fakeApi, loadWorldInfoFn: fakeLoadWb });
+    assert.equal(r2.status, 'reused');
+    assert.equal(apiCalls, 1);
+    // 3. Worldbook mutated in adaptive -> MUST regenerate
+    wbContent = '修改后的世界书设定';
+    const r3 = await runArchV122({ ctx: makeCtx(), cfg: baseCfg, type: 'regenerate', callApiFn: fakeApi, loadWorldInfoFn: fakeLoadWb });
+    assert.equal(r3.status, 'saved');
+    assert.equal(apiCalls, 2);
+    // 4. 'always' mode -> MUST regenerate even with identical context
+    const r4 = await runArchV122({ ctx: makeCtx(), cfg: { ...baseCfg, architectRegenMode: 'always' }, type: 'regenerate', callApiFn: fakeApi, loadWorldInfoFn: fakeLoadWb });
+    assert.equal(r4.status, 'saved');
+    assert.equal(apiCalls, 3);
+    // 5. 'reuse' mode -> reuses even if worldbook changed
+    wbContent = '第三次修改世界书';
+    const r5 = await runArchV122({ ctx: makeCtx(), cfg: { ...baseCfg, architectRegenMode: 'reuse' }, type: 'regenerate', callApiFn: fakeApi, loadWorldInfoFn: fakeLoadWb });
+    assert.equal(r5.status, 'reused');
+    assert.equal(apiCalls, 3);
+    passed++;
+    console.log(`PASS ${testName}`);
+})();
 
 // 10. Real index.js DOM-stub integration smoke test
 execFileSync(process.execPath, [path.join(ROOT, 'tests', 'dom-smoke.mjs')], { stdio: 'inherit' });

@@ -552,21 +552,23 @@ async function main() {
         const toastTitle = doc.getElementById('st-gmdp-toast')?.querySelector('.st-gmdp-toast-title')?.textContent || '';
         assert.ok(toastTitle.includes('成功'), `expected test API success toast, got: ${toastTitle}`);
 
-        // 4. temperature = 0 persists as 0 (not 0.7) & maxTokens 60K quick preset works
+        // 4. temperature = 0 persists as 0 (not 0.7), defaults use 32000 & no quick-preset clutter
         const tempInput = doc.getElementById('st-gmdp-temp');
         tempInput.value = '0';
         tempInput.dispatchEvent({ type: 'change', bubbles: true, target: tempInput });
         assert.equal(extensionSettings.st_gm_director_public.temperature, 0, 'temperature=0 reverted to 0.7');
-        const btn60k = doc.querySelector('[data-maxtok-preset="60000"]');
-        assert.ok(btn60k, '60K quick preset button missing');
-        btn60k.click();
-        assert.equal(extensionSettings.st_gm_director_public.maxTokens, 60000, '60K quick preset did not update maxTokens');
-        assert.equal(doc.getElementById('st-gmdp-maxtok').value, '60000', '60K quick preset did not sync input');
-        const archBtn32k = doc.querySelector('[data-arch-maxtok-preset="32000"]');
-        assert.ok(archBtn32k, 'Stage B 32K quick preset button missing');
-        archBtn32k.click();
-        assert.equal(extensionSettings.st_gm_director_public.architectMaxTokens, 32000, 'Stage B 32K preset did not update architectMaxTokens');
-        assert.equal(doc.getElementById('st-gmdp-arch-maxtok').value, '32000', 'Stage B 32K preset did not sync input');
+        assert.equal(doc.querySelector('[data-maxtok-preset]'), null, 'quick maxTokens preset clutter must be removed');
+        assert.equal(doc.querySelector('[data-arch-maxtok-preset]'), null, 'Stage B quick maxTokens preset clutter must be removed');
+        assert.equal(extensionSettings.st_gm_director_public.architectMaxTokens, 32000, 'default architectMaxTokens must be 32000');
+        const archOnBtn = doc.querySelector('[data-arch-toggle="on"]');
+        assert.ok(archOnBtn, 'Stage B prominent on button missing');
+        archOnBtn.click();
+        assert.equal(extensionSettings.st_gm_director_public.chapterArchitectEnabled, true);
+        assert.equal(doc.getElementById('st-gmdp-arch-quick').checked, true);
+        const regenAlwaysBtn = doc.querySelector('[data-arch-regen="always"]');
+        assert.ok(regenAlwaysBtn, 'Stage B regen mode buttons missing');
+        regenAlwaysBtn.click();
+        assert.equal(extensionSettings.st_gm_director_public.architectRegenMode, 'always');
 
         // 5. Cross-chat debounce cancellation
         doc.querySelector('.st-gmdp-nav-btn[data-tab="notes"]').click();

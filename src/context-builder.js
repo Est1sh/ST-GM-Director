@@ -671,6 +671,13 @@ export function computeArchitectContextFingerprint({
     activeSnapshot = null,
     includeMvu = true,
     mvuMaxChars = DEFAULT_MVU_SUMMARY_MAX_CHARS,
+    worldbookText = '',
+    cardSummary = '',
+    personaSummary = '',
+    readerFeedbackXml = '',
+    targetWordLabel = '',
+    narrativeMode = 'immersive',
+    activePresetId = '',
 } = {}) {
     const uFp = userTurn?.fingerprint || computeMessageFingerprint(userTurn?.rawText || '');
     const upToUser = Number.isInteger(userTurn?.floorIndex) ? userTurn.floorIndex : (Array.isArray(chat) ? chat.length : 0);
@@ -696,7 +703,17 @@ export function computeArchitectContextFingerprint({
         : '';
     const mvuFp = mvuStr ? computeMessageFingerprint(mvuStr) : 'none';
 
-    return computeMessageFingerprint([uFp, prevAsstFp, gmFp, mvuFp].join('|'));
+    const wbFp = worldbookText ? computeMessageFingerprint(worldbookText) : 'none';
+    const cardFp = cardSummary ? computeMessageFingerprint(cardSummary) : 'none';
+    const personaFp = personaSummary ? computeMessageFingerprint(personaSummary) : 'none';
+    const noteFp = readerFeedbackXml ? computeMessageFingerprint(readerFeedbackXml) : 'none';
+    const metaFp = [
+        String(targetWordLabel || '').trim() || 'dyn',
+        narrativeMode === 'autopilot' ? 'autopilot' : 'immersive',
+        String(activePresetId || '').trim() || 'default',
+    ].join(':');
+
+    return computeMessageFingerprint([uFp, prevAsstFp, gmFp, mvuFp, wbFp, cardFp, personaFp, noteFp, metaFp].join('|'));
 }
 
 export async function buildDirectorContextBundle(ctx, {
