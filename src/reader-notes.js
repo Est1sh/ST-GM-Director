@@ -25,6 +25,11 @@ export const DEFAULT_EDITOR_NOTE_WRAPPER = [
     '— 接下来必须在剧情编排、情绪基调或场景取舍上主动朝该方向落实，不得擅自忽略、敷衍或无限延后；落地时仍须尊重既有硬事实、人物动机与自然因果过渡，严禁靠突兀吃书或机械突变硬掰。',
 ].join('\n');
 
+export const READER_NOTE_SCOPE_RULE = [
+    '便签权重只改变方向优先级，不创造或覆盖硬事实、用户身份、人物底色、关系进度、世界规则、当前核心看点或尚未作出的关键选择。',
+    '剧情偏好、质量纠偏与硬事实引用分开理解；支配、调情、自嘲和苦中作乐不能替代真实因果，也不能把一次语气固化成持续人格或关系状态。',
+].join('\n');
+
 export function normalizeReaderNote(raw = null) {
     if (!raw || typeof raw !== 'object') {
         return { enabled: false, scope: 'turn', weight: 'low', content: '', updatedAt: 0 };

@@ -15,12 +15,24 @@
  * migrated cleanly without ever overwriting user-created (`builtin: false`) presets.
  */
 
-import { DEFAULT_READER_NOTE_WRAPPER, DEFAULT_EDITOR_NOTE_WRAPPER } from './reader-notes.js';
+import { DEFAULT_READER_NOTE_WRAPPER, DEFAULT_EDITOR_NOTE_WRAPPER, READER_NOTE_SCOPE_RULE } from './reader-notes.js';
 
-export const PRESET_SCHEMA_VERSION = 4;
+export const PRESET_SCHEMA_VERSION = 5;
+
+export const SHARED_SERIAL_NOVEL_CONTRACT = [
+    '【连载小说总编共享契约 · One-Home】',
+    '- 本轮用户输入是起手方向，不是本轮时间长度，也不是要求逐小时写完当前一天；先判当前最强看点，再决定细写、蒙太奇或跨日/跨周/跨月跳切。',
+    '- Stage A 可以设计 {{user}} 的特殊来历、被布局位置、棋子/变量身份、深层阴谋与长期因果；但不得把卷级可能路线写成 {{user}} 已经做出的本轮选择。',
+    '- 当前关系化学反应、身份反差、亲密互动或同屋檐张力若是本阶段核心看点，外部漩涡只许作为远景低气压或沿关系/家族/真实利益自然升级，严禁随机低格局冲突抢前台。',
+    '- 已确立的旧身份、旧债、旧雇主和其他未展开背景线不是“已结任务”，也不是当前自动任务；不得仅凭贫困、职业或身份标签臆造具体债务、旧案或追索者。没有直接因果和当前看点支撑时只作背景或延迟到后续自然加码。',
+    '- 外部冲突必须通过动机、权限、情报、利益、位格与风险承受能力审查；身份/力量差距定义筹码和后果，不自动规定任何人胆怯、顺从、逞强或挑衅；无资格的低阶角色不得为制造戏剧性无脑挑衅高位角色。',
+    '- 支配、调情、自嘲、玩笑、苦中作乐和亲密甜点可以强化关系体验，但不得自动改写 {{user}} 的身份、位格、信任、服从、反抗或关键选择，也不能把当下语气固化为持续人格或关系状态。',
+    '- 通用层不定义角色卡/世界书的战斗入口、回合、技能、结算或停表协议；战斗专属模块保持唯一权威。',
+].join('\n');
 
 export const SHARED_STAGE_A_STRICT_RULES = [
     '【严格解析硬规则 · 全部预设通用】',
+    SHARED_SERIAL_NOVEL_CONTRACT,
     '- 回复必须且仅包含以下 5 枚完整闭合顶层标签，外层禁止加 Markdown 代码块围栏或寒暄说明。',
     '- <gm_director> 必须包含 [1.]~[6.] 六栏（至少 180 字），且 [2.] 内至少含 1 枚形如 [1/5] 的离散推进时钟；<director_audit> 必须包含 1.~5. 五项。',
     '- <appeal_score> 须为 1~10 整数；<dropoff_risk> 须为 低 / 中 / 高。当 <appeal_score> ≤ 4 时强制 <dropoff_risk> 为高且严禁裁决 KEEP_EVOLVE；若连续两轮 ≤ 5/10，必须裁决 FULL_REBUILD。',
@@ -29,6 +41,7 @@ export const SHARED_STAGE_A_STRICT_RULES = [
 
 export const SHARED_STAGE_B_STRICT_RULES = [
     '【严格解析硬规则 · 全部预设通用】',
+    SHARED_SERIAL_NOVEL_CONTRACT,
     '- 回复必须且仅包含一个完整闭合的 <chapter_blueprint>...</chapter_blueprint> 块，外层禁止加 Markdown 代码块围栏或寒暄说明。',
     '- 内部必须完整包含 [拍子与潮汐]、[一核多幕实体分镜]、[短线现钞与长线暗扣]、[高上限火花与反雷区]、[章末落点] 五栏标题；严禁对过往章节打分、严禁重写全卷大纲、严禁预写大段正文或逐句台词、严禁透传 [1.] 后台底牌。',
 ].join('\n');
@@ -350,7 +363,7 @@ export const SWEET_SOL_STAGE_B_MODULES = Object.freeze([
 2. **三引擎剪辑律（轻小说不等于水日常）**：缺乏反差/笑点、人物火花、或情绪细节锚的纯通勤、单人吃喝、普通采买与流程杂活，哪怕首次出现也用 100~300 字轻快蒙太奇掠过；暖色日常贵在一鱼多吃（关系推进、反差趣味、生活质感至少兼得两项）。
 3. **社会位格逻辑、接受度曲线与尊严边界**：保留合法既成事实与身份分寸；初次接触异常/非人/异世界仍须有真实的心理过渡（怀疑→观察→逐渐习惯），禁一秒倒贴或盲目坦然；严禁按头恋爱或把角色写成无自我生活的夸夸工具人。
 ${SHARED_FIVE_DIM_AXIOM_STAGE_B}
-4. **六项不可逆战略大抉择禁替拍**：重要具名人物生死 / 阵营站队或背叛 / 不可逆超凡途径或职业定型 / 永久跨区迁居 / 核心亲密关系不可逆升级 / 战斗 {回合结束}。`,
+4. **五项不可逆战略大抉择禁替拍**：重要具名人物生死 / 阵营站队或背叛 / 不可逆超凡途径或职业定型 / 永久跨区迁居 / 核心亲密关系不可逆升级。战斗入口、回合推进、技能与结算由当前角色卡/世界书战斗协议独立负责。`,
     },
     {
         id: 'b_sol_engines_0_2',
@@ -564,7 +577,7 @@ export const DARK_REALISM_STAGE_B_MODULES = Object.freeze([
 2. **三引擎剪辑律（无论是否首次）**：缺乏博弈反差、算计火花或生存重量的直线跑腿、采买与苦力流水一律压成 100~300 字冷硬蒙太奇。
 3. **证据媒介、接受度曲线与稀缺温情**：一切怀疑、追踪与识破必须挂在可见物理媒介上；初次面对诡异/高压异变须有怀疑、权衡与求证过程；保留极少数可信羁绊或凡人微温作高反差锚。
 ${SHARED_FIVE_DIM_AXIOM_STAGE_B}
-4. **六项不可逆战略大抉择禁替拍**：重要具名人物生死 / 阵营站队或背叛 / 不可逆超凡途径或职业定型 / 永久跨区迁居 / 核心亲密关系不可逆升级 / 战斗 {回合结束}。`,
+4. **五项不可逆战略大抉择禁替拍**：重要具名人物生死 / 阵营站队或背叛 / 不可逆超凡途径或职业定型 / 永久跨区迁居 / 核心亲密关系不可逆升级。战斗入口、回合推进、技能与结算由当前角色卡/世界书战斗协议独立负责。`,
     },
     {
         id: 'b_dark_engines_0_2',
@@ -635,8 +648,8 @@ export const DEFAULT_WRAPPERS = Object.freeze({
     directorHeader: '【外部剧作导演动态航标】① 承接硬世界连续性、符合社会位格的外部漩涡可见震波与 ΔState≠0 要求（禁无故吃书、禁把小事硬吹大、禁单边换皮）；② [1.] 后台深锁底牌仅供保一致，前台正文与对白严禁提前剧透；③ [3.] 开放剧情灵感池属非强制创意火花，遇到用户反方向选择时 100% 让位；④ 若建议出现角色 OOC/性格同质塌缩、无硬因果跳步熟稔、位格倒置、强行给弱势方加戏主导或曲解用户实际意向，主模型享有 100% 否决纠偏权。',
     blueprintHeader: '【单章细纲精排 · 灵活共创骨架】① 优先演透贴合当前核心看点与主副相的折光、阶段收获与章末余韵；② 若细纲存在硬事实冲突、误透 [1.] 底牌、节奏错位、硬造低格局冲突、强压用户选择，**以及角色 OOC/性格塌缩、无硬因果跳过关系阶段、位格倒置、强行让弱势方主导高位者或曲解用户实际意向**，主模型保留 100% 否决与调整权（须保持 ΔState≠0）；③ 依目标篇幅弹性压缩过渡段，保留临场发挥空间。',
     redAlertHeader: '【上轮结构诊断红警 · 仅含已落盘结构诊断，不含后台底牌】：上轮质量出现原地打转、硬造低格局冲突、单边换皮空转或门缝早停倾向；请在本轮紧扣核心看点交付肉眼可见的状态变化与有效阅读收获。若当前用户意向指向放松日常、关系升温或亲密互动，则顺势把关系与世界质感写活，绝不生硬塞外部突袭。',
-    readerNoteHeader: DEFAULT_READER_NOTE_WRAPPER,
-    editorNoteHeader: DEFAULT_EDITOR_NOTE_WRAPPER,
+    readerNoteHeader: `${DEFAULT_READER_NOTE_WRAPPER}\n${READER_NOTE_SCOPE_RULE}`,
+    editorNoteHeader: `${DEFAULT_EDITOR_NOTE_WRAPPER}\n${READER_NOTE_SCOPE_RULE}`,
     bookScaleHeader: '【全书客观体量标尺（纯节奏与疲劳度参考，绝非死剧本配额，完全服从用户输入主权）】',
 });
 

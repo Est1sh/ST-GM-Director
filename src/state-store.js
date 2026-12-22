@@ -5,7 +5,8 @@
  * other director plugins or private local installations.
  */
 
-export const APP_VERSION = '1.3.1';
+export const APP_VERSION = '1.3.2';
+export const STATE_SCHEMA_VERSION = 2;
 export const SETTINGS_KEY = 'st_gm_director_public';
 export const METADATA_KEY = 'st_gm_director_public';
 export const EXTENSION_PROMPT_KEY = 'st_gm_director_public';
@@ -75,7 +76,7 @@ export function ensureChatStore(chatMetadata) {
     const cur = chatMetadata[METADATA_KEY];
     if (!cur || typeof cur !== 'object' || Array.isArray(cur)) {
         chatMetadata[METADATA_KEY] = {
-            version: 1,
+            version: STATE_SCHEMA_VERSION,
             snapshots: {},
             blueprints: {},
             readerNote: {
@@ -88,6 +89,11 @@ export function ensureChatStore(chatMetadata) {
         };
     }
     const store = chatMetadata[METADATA_KEY];
+    if (Number(store.version) < STATE_SCHEMA_VERSION) {
+        store.version = STATE_SCHEMA_VERSION;
+        store.migratedAt = Date.now();
+        store.migrationNote = '旧版快照/细纲保留供审计，不直接作为当前运行态注入';
+    }
     if (!store.snapshots || typeof store.snapshots !== 'object' || Array.isArray(store.snapshots)) {
         store.snapshots = {};
     }
@@ -114,6 +120,8 @@ export function saveSnapshot(chatMetadata, {
     latencyMs = 0,
     source = 'auto',
     manualEdited = false,
+    promptFingerprint = '',
+    consistencyVersion = '',
 } = {}) {
     const cleanDirector = String(directorText ?? '').trim();
     if (!cleanDirector) {
@@ -140,6 +148,11 @@ export function saveSnapshot(chatMetadata, {
         latencyMs: Math.max(0, Math.round(Number(latencyMs) || 0)),
         source: String(source || 'auto'),
         manualEdited: Boolean(manualEdited),
+        schemaVersion: STATE_SCHEMA_VERSION,
+        promptFingerprint: String(promptFingerprint || '').trim(),
+        consistencyVersion: String(consistencyVersion || '').trim(),
+        stale: false,
+        staleReason: '',
         updatedAt: now,
     };
     store.snapshots[key] = record;
@@ -219,6 +232,8 @@ export function saveBlueprint(chatMetadata, {
     sectionsPresent = 0,
     sectionsTotal = 5,
     manualEdited = false,
+    promptFingerprint = '',
+    consistencyVersion = '',
 } = {}) {
     const cleanText = String(blueprintText ?? '')
         .replace(/<\/?chapter_blueprint\b[^>]*>/gi, '')
@@ -245,6 +260,11 @@ export function saveBlueprint(chatMetadata, {
         sectionsPresent: Math.max(0, Number(sectionsPresent) || 0),
         sectionsTotal: Math.max(1, Number(sectionsTotal) || 5),
         manualEdited: Boolean(manualEdited),
+        schemaVersion: STATE_SCHEMA_VERSION,
+        promptFingerprint: String(promptFingerprint || '').trim(),
+        consistencyVersion: String(consistencyVersion || '').trim(),
+        stale: false,
+        staleReason: '',
         updatedAt: now,
     };
     store.blueprints[key] = record;
@@ -268,7 +288,7 @@ export function resolveBlueprintForUserMessage(chatMetadata, userTurn = null, { 
     const fp = userTurn.fingerprint || computeMessageFingerprint(userTurn.rawText || '');
     const exactKey = makeBlueprintKey(userTurn.floorIndex, fp);
     const hit = store.blueprints[exactKey];
-    if (!hit || !hit.blueprintText) return null;
+    if (!hit || !hit.blueprintText || Number(hit.schemaVersion || 1) < STATE_SCHEMA_VERSION || hit.stale === true) return null;
     if (expectedContextFingerprint) {
         if (!hit.contextFingerprint || hit.contextFingerprint !== expectedContextFingerprint) return null;
     }
@@ -360,7 +380,7 @@ export function resolveRecentTimelineSnapshots({
         const swipeId = normalizeSwipeId(msg);
         if (Array.isArray(msg.swipes) && swipeId >= msg.swipes.length) continue;
         const snap = store.snapshots[makeSnapshotKey(i, swipeId)];
-        if (snap && snap.directorText) {
+        if (snap && snap.directorText && Number(snap.schemaVersion || 1) >= STATE_SCHEMA_VERSION && snap.stale !== true) {
             results.push({
                 ...snap,
                 resolvedForBeforeFloor: maxExclusive,
@@ -404,7 +424,7 @@ export function resolveActiveSnapshot({
         const swipeId = normalizeSwipeId(msg);
         if (Array.isArray(msg.swipes) && swipeId >= msg.swipes.length) continue;
         const snap = store.snapshots[makeSnapshotKey(i, swipeId)];
-        if (snap && snap.directorText) {
+        if (snap && snap.directorText && Number(snap.schemaVersion || 1) >= STATE_SCHEMA_VERSION && snap.stale !== true) {
             return {
                 ...snap,
                 resolvedForBeforeFloor: maxExclusive,
@@ -415,7 +435,7 @@ export function resolveActiveSnapshot({
     }
 
     const genesis = store.snapshots['0::0'];
-    if (genesis && genesis.source === 'genesis' && genesis.directorText) {
+    if (genesis && genesis.source === 'genesis' && genesis.directorText && Number(genesis.schemaVersion || 1) >= STATE_SCHEMA_VERSION && genesis.stale !== true) {
         return {
             ...genesis,
             resolvedForBeforeFloor: maxExclusive,

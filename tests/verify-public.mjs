@@ -99,7 +99,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.3.1');
+    assert.equal(manifest.version, '1.3.2');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -1083,7 +1083,7 @@ await (async () => {
     const { resolveBoundCharacterWorldbookNames, loadCharacterWorldbookBundle } = await import('../src/worldbook-reader.js');
     const { buildArchitectContextBundle, computeArchitectContextFingerprint } = await import('../src/context-builder.js');
     const { createBuiltinPresets, assemblePresetSystemPrompt, PRESET_SCHEMA_VERSION: v130Schema } = await import('../src/prompt-presets.js');
-    assert.equal(v130Schema, 4);
+    assert.equal(v130Schema, 5);
 
     const ctx = {
         characterId: 0,
