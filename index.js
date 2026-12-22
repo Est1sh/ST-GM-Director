@@ -55,6 +55,8 @@ import {
     exportPresetJson,
     importPresetJson,
     resetBuiltinPresetById,
+    clonePresetAsCustom,
+    getEditablePresetSlot,
     DEFAULT_WRAPPERS,
 } from './src/prompt-presets.js';
 import {
@@ -1510,6 +1512,19 @@ function renderReaderNoteViews() {
     }
 }
 
+function ensureEditableActivePreset(cfg = getSettings()) {
+    const res = getEditablePresetSlot(cfg);
+    if (res.forked) {
+        showTopToast(
+            'ready',
+            '已自动另存为独立自定义预设',
+            `内置原版保持纯净，今后更新绝不会覆盖你的修改（随时可点「一键恢复原版」）`,
+            { autoHideMs: 4200 },
+        );
+    }
+    return res;
+}
+
 function renderPresetsPane() {
     if (!modalRootEl) return;
     const cfg = getSettings();
@@ -1521,6 +1536,19 @@ function renderPresetsPane() {
     }
     const desc = modalRootEl.querySelector('#st-gmdp-preset-desc');
     if (desc) desc.textContent = active.description || '';
+    const resetBtn = modalRootEl.querySelector('#st-gmdp-preset-reset');
+    if (resetBtn) {
+        if (active.builtin) {
+            resetBtn.textContent = '重置原版';
+            resetBtn.title = '将该内置预设恢复为出厂默认原文';
+        } else if (active.basedOnBuiltinId && resetBuiltinPresetById(active.basedOnBuiltinId)) {
+            resetBtn.textContent = '一键恢复原版';
+            resetBtn.title = '立即切回对应的干净内置原版（你的自定义副本会保留）';
+        } else {
+            resetBtn.textContent = '切回默认原版';
+            resetBtn.title = '立即切回「商业连载均衡版」原版（你的自定义预设会保留）';
+        }
+    }
 
     const contract = checkPresetContract(active);
     const pillRow = modalRootEl.querySelector('#st-gmdp-preset-contract');
@@ -1561,27 +1589,39 @@ function renderPresetsPane() {
             el.addEventListener('click', () => { selectedModuleId = el.dataset.wrapId; renderPresetsPane(); });
         });
         const curVal = active.wrappers?.[curKey.id] ?? DEFAULT_WRAPPERS[curKey.id] ?? '';
+        const readonlyNote = active.builtin
+            ? '<div class="st-gmdp-lowweight-ribbon"><i class="fa-solid fa-shield-halved"></i> 内置原版受只读保护：保存改动时会自动另存为独立自定义副本，永远不会覆盖原版，升级无痛保留。</div>'
+            : '';
         editorEl.innerHTML = `
+            ${readonlyNote}
             <div class="st-gmdp-field">
                 <label>正在编辑包装模板：${escapeHtml(curKey.name)}</label>
                 <textarea class="st-gmdp-textarea st-gmdp-textarea-mono" id="st-gmdp-wrap-textarea">${escapeHtml(curVal)}</textarea>
             </div>
             <div class="st-gmdp-btn-row">
-                <button type="button" class="st-gmdp-btn st-gmdp-btn-primary" id="st-gmdp-wrap-save">保存模板</button>
+                <button type="button" class="st-gmdp-btn st-gmdp-btn-primary" id="st-gmdp-wrap-save">${active.builtin ? '另存为副本并保存' : '保存模板'}</button>
                 <button type="button" class="st-gmdp-btn" id="st-gmdp-wrap-reset">还原默认文案</button>
             </div>
         `;
         editorEl.querySelector('#st-gmdp-wrap-save')?.addEventListener('click', () => {
-            if (!active.wrappers) active.wrappers = { ...DEFAULT_WRAPPERS };
-            active.wrappers[curKey.id] = editorEl.querySelector('#st-gmdp-wrap-textarea').value;
+            const val = editorEl.querySelector('#st-gmdp-wrap-textarea').value;
+            const { preset: targetPreset, forked } = ensureEditableActivePreset(getSettings());
+            if (!targetPreset.wrappers) targetPreset.wrappers = { ...DEFAULT_WRAPPERS };
+            targetPreset.wrappers[curKey.id] = val;
             saveSettings();
             applyExtensionPrompt(null);
             renderReaderNoteViews();
-            showTopToast('ready', '已保存包装模板', curKey.name, { autoHideMs: 2200 });
+            renderPresetsPane();
+            if (!forked) showTopToast('ready', '已保存包装模板', curKey.name, { autoHideMs: 2200 });
         });
         editorEl.querySelector('#st-gmdp-wrap-reset')?.addEventListener('click', () => {
-            if (!active.wrappers) active.wrappers = { ...DEFAULT_WRAPPERS };
-            active.wrappers[curKey.id] = DEFAULT_WRAPPERS[curKey.id] || '';
+            if (active.builtin) {
+                showTopToast('ready', '当前已是内置原版', '无需还原包装模板', { autoHideMs: 2200 });
+                return;
+            }
+            const { preset: targetPreset } = ensureEditableActivePreset(getSettings());
+            if (!targetPreset.wrappers) targetPreset.wrappers = { ...DEFAULT_WRAPPERS };
+            targetPreset.wrappers[curKey.id] = DEFAULT_WRAPPERS[curKey.id] || '';
             saveSettings();
             renderPresetsPane();
         });
@@ -1612,9 +1652,13 @@ function renderPresetsPane() {
     });
     modListEl.querySelectorAll('[data-mod-toggle]').forEach(cb => {
         cb.addEventListener('change', () => {
-            const target = list.find(m => m.id === cb.dataset.modToggle);
+            const modId = cb.dataset.modToggle;
+            const checked = cb.checked;
+            const { preset: targetPreset } = ensureEditableActivePreset(getSettings());
+            const targetList = Array.isArray(targetPreset[presetGroup]) ? targetPreset[presetGroup] : [];
+            const target = targetList.find(m => m.id === modId);
             if (!target) return;
-            target.enabled = cb.checked;
+            target.enabled = checked;
             saveSettings();
             renderPresetsPane();
         });
@@ -1623,10 +1667,12 @@ function renderPresetsPane() {
         btn.addEventListener('click', () => {
             const idx = Number(btn.dataset.modIdx);
             const delta = Number(btn.dataset.modMove);
+            const { preset: targetPreset } = ensureEditableActivePreset(getSettings());
+            const targetList = Array.isArray(targetPreset[presetGroup]) ? targetPreset[presetGroup] : [];
             const next = idx + delta;
-            if (next < 0 || next >= list.length) return;
-            const [item] = list.splice(idx, 1);
-            list.splice(next, 0, item);
+            if (next < 0 || next >= targetList.length) return;
+            const [item] = targetList.splice(idx, 1);
+            targetList.splice(next, 0, item);
             saveSettings();
             renderPresetsPane();
         });
@@ -1637,7 +1683,11 @@ function renderPresetsPane() {
         return;
     }
 
+    const builtinGuard = active.builtin
+        ? '<div class="st-gmdp-lowweight-ribbon"><i class="fa-solid fa-shield-halved"></i> 内置原版受只读保护：保存改动/开关/排序/删增时会自动另存为独立自定义副本，原版永远保持干净，每次更新绝不冲掉你的魔改。</div>'
+        : '';
     editorEl.innerHTML = `
+        ${builtinGuard}
         <div class="st-gmdp-field">
             <label>模块名称</label>
             <input type="text" id="st-gmdp-mod-name-input" value="${escapeHtml(curMod.name)}" />
@@ -1649,7 +1699,7 @@ function renderPresetsPane() {
         </div>
         <div class="st-gmdp-btn-row" style="justify-content:space-between;">
             <div class="st-gmdp-btn-row">
-                <button type="button" class="st-gmdp-btn st-gmdp-btn-primary" id="st-gmdp-mod-save">保存模块</button>
+                <button type="button" class="st-gmdp-btn st-gmdp-btn-primary" id="st-gmdp-mod-save">${active.builtin ? '另存为副本并保存' : '保存模块'}</button>
                 <button type="button" class="st-gmdp-btn" id="st-gmdp-mod-preview">预览完整 System Prompt</button>
             </div>
             <button type="button" class="st-gmdp-btn st-gmdp-btn-danger st-gmdp-btn-sm" id="st-gmdp-mod-del">删除此模块</button>
@@ -1657,16 +1707,25 @@ function renderPresetsPane() {
     `;
 
     editorEl.querySelector('#st-gmdp-mod-save')?.addEventListener('click', () => {
-        curMod.name = editorEl.querySelector('#st-gmdp-mod-name-input').value.trim() || curMod.name;
-        curMod.content = editorEl.querySelector('#st-gmdp-mod-content-input').value;
+        const nextName = editorEl.querySelector('#st-gmdp-mod-name-input').value.trim() || curMod.name;
+        const nextContent = editorEl.querySelector('#st-gmdp-mod-content-input').value;
+        const { preset: targetPreset, forked } = ensureEditableActivePreset(getSettings());
+        const targetList = Array.isArray(targetPreset[presetGroup]) ? targetPreset[presetGroup] : [];
+        const target = targetList.find(m => m.id === curMod.id);
+        if (target) {
+            target.name = nextName;
+            target.content = nextContent;
+        }
         saveSettings();
         renderPresetsPane();
-        showTopToast('ready', '提示词模块已保存', curMod.name, { autoHideMs: 2200 });
+        if (!forked) showTopToast('ready', '提示词模块已保存', nextName, { autoHideMs: 2200 });
     });
     editorEl.querySelector('#st-gmdp-mod-del')?.addEventListener('click', () => {
-        const idx = list.findIndex(m => m.id === curMod.id);
-        if (idx >= 0) list.splice(idx, 1);
-        selectedModuleId = list[0]?.id || '';
+        const { preset: targetPreset } = ensureEditableActivePreset(getSettings());
+        const targetList = Array.isArray(targetPreset[presetGroup]) ? targetPreset[presetGroup] : [];
+        const idx = targetList.findIndex(m => m.id === curMod.id);
+        if (idx >= 0) targetList.splice(idx, 1);
+        selectedModuleId = targetList[0]?.id || '';
         saveSettings();
         renderPresetsPane();
     });
@@ -3487,7 +3546,7 @@ function mountFloatingModal() {
     });
     bd.querySelector('#st-gmdp-mod-add')?.addEventListener('click', () => {
         if (presetGroup === 'wrappers') return;
-        const active = getActivePromptPreset(getSettings());
+        const { preset: active } = ensureEditableActivePreset(getSettings());
         const id = `custom_${Date.now().toString(36)}`;
         active[presetGroup].push({ id, name: '新自定义模块', group: presetGroup, enabled: true, locked: false, contractHint: '', content: '' });
         selectedModuleId = id;
@@ -3496,10 +3555,7 @@ function mountFloatingModal() {
     bd.querySelector('#st-gmdp-preset-new')?.addEventListener('click', () => {
         const s = getSettings();
         const cur = getActivePromptPreset(s);
-        const copy = structuredClone(cur);
-        copy.id = `custom_${Date.now().toString(36)}`;
-        copy.name = `${cur.name}（副本）`;
-        copy.builtin = false;
+        const copy = clonePresetAsCustom(cur, { suffix: '副本', basedOnBuiltinId: cur.builtin ? cur.id : (cur.basedOnBuiltinId || '') });
         s.promptPresets.push(copy);
         s.activePresetId = copy.id;
         saveSettings(); renderPresetsPane();
@@ -3524,12 +3580,23 @@ function mountFloatingModal() {
     bd.querySelector('#st-gmdp-preset-reset')?.addEventListener('click', () => {
         const s = getSettings();
         const cur = getActivePromptPreset(s);
-        const fresh = resetBuiltinPresetById(cur.id);
-        if (!fresh) { showTopToast('error', '仅内置预设支持一键重置', '自定义预设请手动修改或删除', { autoHideMs: 3200 }); return; }
-        const idx = s.promptPresets.findIndex(p => p.id === cur.id);
-        if (idx >= 0) s.promptPresets[idx] = fresh;
+        if (cur.builtin) {
+            const fresh = resetBuiltinPresetById(cur.id);
+            if (!fresh) return;
+            const idx = s.promptPresets.findIndex(p => p.id === cur.id);
+            if (idx >= 0) s.promptPresets[idx] = fresh;
+            saveSettings(); renderPresetsPane();
+            showTopToast('ready', '已还原内置原版', fresh.name, { autoHideMs: 2600 });
+            return;
+        }
+        const targetId = cur.basedOnBuiltinId && resetBuiltinPresetById(cur.basedOnBuiltinId)
+            ? cur.basedOnBuiltinId
+            : 'full_serialized';
+        s.activePresetId = targetId;
+        selectedModuleId = '';
         saveSettings(); renderPresetsPane();
-        showTopToast('ready', '已还原内置预设', fresh.name, { autoHideMs: 2600 });
+        const restored = getActivePromptPreset(s);
+        showTopToast('ready', '已切回内置原版', `${restored.name}（你的自定义副本已保留）`, { autoHideMs: 3200 });
     });
 
     // Safe settings export/import & reset pos

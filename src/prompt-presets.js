@@ -679,8 +679,15 @@ export function ensurePromptPresetState(settings) {
             if (!p || typeof p !== 'object' || typeof p.id !== 'string' || !p.id.trim()) continue;
             // Retire thin builtin lite_universal stub; preserve custom user clones (`builtin: false`)
             if (p.builtin === true && RETIRED_BUILTIN_IDS.has(p.id)) continue;
-            // Seamlessly upgrade untouched older builtin presets (< schema v2)
+            // Seamlessly upgrade older builtin presets (< PRESET_SCHEMA_VERSION).
+            // If explicitly flagged userModified, preserve a safe custom backup copy first.
             if (p.builtin === true && builtinMap.has(p.id) && (Number(p.schemaVersion) || 1) < PRESET_SCHEMA_VERSION) {
+                if (p.userModified === true) {
+                    next.push(clonePresetAsCustom(p, {
+                        suffix: '升级前备份',
+                        basedOnBuiltinId: p.id,
+                    }));
+                }
                 next.push(builtinMap.get(p.id));
                 continue;
             }
@@ -807,6 +814,42 @@ export function importPresetJson(rawJson) {
         stageB: normalizeList(parsed.stageB, 'stageB'),
         wrappers: { ...DEFAULT_WRAPPERS, ...(parsed.wrappers && typeof parsed.wrappers === 'object' ? parsed.wrappers : {}) },
     };
+}
+
+export function clonePresetAsCustom(preset, { suffix = '自定义', basedOnBuiltinId = '' } = {}) {
+    const src = preset || createBuiltinPresets()[0];
+    const rand = Math.random().toString(36).slice(2, 6);
+    const cleanBase = String(src.name || '自定义预设').replace(/\s*·\s*(?:自定义|副本|升级前备份).*$/, '').trim();
+    return {
+        id: `custom_${Date.now().toString(36)}_${rand}`,
+        name: `${cleanBase} · ${suffix}`,
+        description: String(src.description || ''),
+        builtin: false,
+        userModified: true,
+        basedOnBuiltinId: String(basedOnBuiltinId || src.basedOnBuiltinId || (src.builtin ? src.id : '') || ''),
+        schemaVersion: PRESET_SCHEMA_VERSION,
+        stageA: cloneModules(Array.isArray(src.stageA) ? src.stageA : []),
+        stageB: cloneModules(Array.isArray(src.stageB) ? src.stageB : []),
+        wrappers: { ...DEFAULT_WRAPPERS, ...(src.wrappers && typeof src.wrappers === 'object' ? src.wrappers : {}) },
+    };
+}
+
+/**
+ * Copy-on-Write helper: guarantees builtin preset slots stay immutable.
+ * Editing any builtin preset auto-forks it into a standalone custom preset
+ * and switches `settings.activePresetId` to the fork.
+ */
+export function getEditablePresetSlot(settings, { suffix = '自定义' } = {}) {
+    ensurePromptPresetState(settings);
+    const active = getActivePromptPreset(settings);
+    if (!active?.builtin) {
+        active.userModified = true;
+        return { preset: active, forked: false, sourceName: '' };
+    }
+    const fork = clonePresetAsCustom(active, { suffix, basedOnBuiltinId: active.id });
+    settings.promptPresets.push(fork);
+    settings.activePresetId = fork.id;
+    return { preset: fork, forked: true, sourceName: active.name };
 }
 
 export function resetBuiltinPresetById(id) {

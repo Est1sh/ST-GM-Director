@@ -5,7 +5,7 @@
  * other director plugins or private local installations.
  */
 
-export const APP_VERSION = '1.2.0';
+export const APP_VERSION = '1.2.1';
 export const SETTINGS_KEY = 'st_gm_director_public';
 export const METADATA_KEY = 'st_gm_director_public';
 export const EXTENSION_PROMPT_KEY = 'st_gm_director_public';

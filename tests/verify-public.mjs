@@ -99,7 +99,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.2.0');
+    assert.equal(manifest.version, '1.2.1');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -933,6 +933,46 @@ test('v1.2.0 update checker: semver, cache, scope detect & fallback', async () =
     });
     assert.equal(denyRes.ok, false);
     assert.ok(denyRes.error.includes('管理员'));
+});
+
+// 9f. v1.2.1 Copy-on-Write immutable builtin presets & upgrade auto-backup
+const { getEditablePresetSlot, ensurePromptPresetState: ensurePresetsV121, PRESET_SCHEMA_VERSION } = await import('../src/prompt-presets.js');
+test('v1.2.1 Copy-on-Write preset protection & upgrade backup', () => {
+    const s = { promptPresets: [], activePresetId: 'full_serialized' };
+    ensurePresetsV121(s);
+    const origContent = s.promptPresets.find(p => p.id === 'full_serialized').stageA[0].content;
+
+    const first = getEditablePresetSlot(s);
+    assert.equal(first.forked, true, 'first edit on builtin must auto-fork');
+    assert.equal(first.preset.builtin, false);
+    assert.equal(first.preset.basedOnBuiltinId, 'full_serialized');
+    assert.equal(s.activePresetId, first.preset.id);
+    first.preset.stageA[0].content = 'USER_CUSTOM_EDIT';
+    assert.equal(s.promptPresets.find(p => p.id === 'full_serialized').stageA[0].content, origContent, 'builtin slot must remain untouched');
+
+    const second = getEditablePresetSlot(s);
+    assert.equal(second.forked, false, 'editing existing custom fork must reuse it');
+    assert.equal(second.preset.id, first.preset.id);
+
+    // Upgrading an older builtin explicitly marked userModified must keep a backup copy
+    const legacyState = {
+        activePresetId: 'full_serialized',
+        promptPresets: [{
+            ...structuredClone(s.promptPresets.find(p => p.id === 'full_serialized')),
+            schemaVersion: PRESET_SCHEMA_VERSION - 1,
+            userModified: true,
+        }],
+    };
+    legacyState.promptPresets[0].stageA[0].content = 'LEGACY_MODDED_BODY';
+    ensurePresetsV121(legacyState);
+    const upgradedBuiltin = legacyState.promptPresets.find(p => p.id === 'full_serialized' && p.builtin === true);
+    const backup = legacyState.promptPresets.find(p => p.builtin === false && p.basedOnBuiltinId === 'full_serialized');
+    assert.equal(upgradedBuiltin.schemaVersion, PRESET_SCHEMA_VERSION);
+    assert.equal(upgradedBuiltin.stageA[0].content, origContent, 'upgraded builtin must be fresh factory copy');
+    assert.ok(backup && backup.name.includes('升级前备份') && backup.stageA[0].content === 'LEGACY_MODDED_BODY', 'modified legacy builtin must be auto-backed up');
+
+    const idxSrc = fs.readFileSync(path.join(ROOT, 'index.js'), 'utf8');
+    assert.ok(idxSrc.includes('ensureEditableActivePreset') && idxSrc.includes('一键恢复原版') && idxSrc.includes('另存为副本并保存'));
 });
 
 // 10. Real index.js DOM-stub integration smoke test
