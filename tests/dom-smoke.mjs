@@ -611,15 +611,23 @@ async function main() {
         assert.equal(doc.getElementById('st-gmdp-tg-esc-str').disabled, true, 'escape range must be disabled when escapeMode is off');
         assert.equal(doc.getElementById('st-gmdp-tg-force-tool').disabled, true, 'force-tool must be disabled outside tool_transport');
         assert.equal(doc.getElementById('st-gmdp-tg-jb-cp').disabled, true, 'anti-distract checkpoint must be disabled when jbEnabled is off');
-        // Click 轻度 preset -> enables segments, padding & checkpoint, updates status & shows help box
+        // Click 轻度 preset -> jb + checkpoint + broken_bar only (NO padding, NO segment shell)
         doc.querySelector('[data-tg-preset="light"]').click();
-        assert.equal(doc.getElementById('st-gmdp-tg-trunc-str').disabled, false, '轻度 must enable segment count');
-        assert.equal(doc.getElementById('st-gmdp-tg-pad').value, '2000', '轻度 must set 2000-char neutral padding');
+        assert.equal(doc.getElementById('st-gmdp-tg-jb-cp').disabled, false, '轻度 must enable anti-distract checkpoint');
+        assert.equal(doc.getElementById('st-gmdp-tg-esc-mode').value, 'broken_bar', '轻度 must use broken_bar');
+        assert.equal(doc.getElementById('st-gmdp-tg-esc-str').disabled, false, '轻度 must enable escape range');
+        assert.equal(doc.getElementById('st-gmdp-tg-pad').value, '0', '轻度 must keep padding at 0');
+        assert.equal(doc.getElementById('st-gmdp-tg-trunc-str').disabled, true, '轻度 must keep segment count disabled');
         assert.equal(doc.getElementById('st-gmdp-tg-help-box').classList.contains('is-hidden'), false, 'clicking preset must show plain-Chinese help box');
         assert.ok(doc.getElementById('st-gmdp-tg-status').textContent.includes('轻度'));
+        // Click 中度 preset -> enables segments & 2000-char neutral padding
+        doc.querySelector('[data-tg-preset="medium"]').click();
+        assert.equal(doc.getElementById('st-gmdp-tg-trunc-str').disabled, false, '中度 must enable segment count');
+        assert.equal(doc.getElementById('st-gmdp-tg-pad').value, '2000', '中度 must set 2000-char neutral padding');
         // Click 完全关闭 -> disables sub-controls cleanly again
         doc.querySelector('[data-tg-preset="off"]').click();
         assert.equal(doc.getElementById('st-gmdp-tg-trunc-str').disabled, true, '完全关闭 must re-disable segment count');
+        assert.equal(doc.getElementById('st-gmdp-tg-esc-str').disabled, true, '完全关闭 must re-disable escape range');
         assert.equal(doc.getElementById('st-gmdp-tg-pad').value, '0', '完全关闭 must reset padding to 0');
 
         // 6b. Always-visible runtime log button & floating log drawer

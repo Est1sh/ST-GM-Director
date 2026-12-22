@@ -99,7 +99,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.0.10');
+    assert.equal(manifest.version, '1.0.11');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -700,10 +700,32 @@ test('transport guards & runtime log & default medium effort', () => {
     assert.equal(detectGuardPreset(GUARD_PRESETS.heavy), 'heavy');
     assert.ok(describeGuardState(GUARD_PRESETS.off).includes('完全关闭'));
 
-    // Neutral head padding (idempotent)
+    // Neutral head padding (medium preset, idempotent) + slim light preset (jb + checkpoint + broken_bar only)
+    assert.equal(GUARD_PRESETS.light.paddingChars, 0, 'light preset must not add head padding');
+    assert.equal(GUARD_PRESETS.light.antiTruncMode, 'off', 'light preset must not segment output');
+    assert.equal(GUARD_PRESETS.light.escapeMode, 'broken_bar', 'light preset must use lightweight broken_bar');
+
+    const bbRes = applyTransportGuardsToRequest({
+        messages: origMsgs,
+        guards: GUARD_PRESETS.light,
+        seedKey: 'bb1',
+    });
+    assert.ok(bbRes.messages[1].content.includes('鲜\u00A6血'), 'broken_bar must split sensitive dynamic term');
+    assert.ok(bbRes.messages[1].content.includes('STATIC_FOOTER_NEVER_ESCAPE 鲜血'), 'static section must stay untouched');
+    assert.ok(bbRes.messages[0].content.includes('Broken bars'), 'broken_bar reading rule must be attached');
+    const bbTwice = applyTransportGuardsToRequest({
+        messages: bbRes.messages,
+        guards: { escapeMode: 'broken_bar', escapeStrength: 'medium' },
+        seedKey: 'bb1',
+    });
+    assert.equal(bbTwice.meta.escapeCount, 0, 'broken_bar must be idempotent');
+    const bbUnwrapped = unwrapTransportResponse({ content: '鲜\u00A6血结果', reasoning: '想\u00A6了' }, bbRes.meta);
+    assert.equal(bbUnwrapped.content, '鲜血结果');
+    assert.equal(bbUnwrapped.reasoning, '想了');
+
     const padRes = applyTransportGuardsToRequest({
         messages: [{ role: 'system', content: 'SYS' }, { role: 'user', content: 'HI' }],
-        guards: GUARD_PRESETS.light,
+        guards: GUARD_PRESETS.medium,
         seedKey: 'p1',
     });
     assert.ok(padRes.messages[0].content.startsWith('<background_reference_log>'));

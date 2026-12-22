@@ -2725,7 +2725,8 @@ function mountFloatingModal() {
                                                         <label title="${escapeHtml(GUARD_HELP_TEXT.escapeMode)}">内容转义 <button type="button" class="st-gmdp-tg-q" data-tg-help="escapeMode">?</button></label>
                                                         <select id="st-gmdp-tg-esc-mode">
                                                             <option value="off" ${(cfg.transportGuards?.escapeMode || 'off') === 'off' ? 'selected' : ''}>关闭（off）</option>
-                                                            <option value="b64" ${cfg.transportGuards?.escapeMode === 'b64' ? 'selected' : ''}>Base64 编码（推荐）</option>
+                                                            <option value="broken_bar" ${cfg.transportGuards?.escapeMode === 'broken_bar' ? 'selected' : ''}>截断符轻转（¦，最省 Token）</option>
+                                                            <option value="b64" ${cfg.transportGuards?.escapeMode === 'b64' ? 'selected' : ''}>Base64 编码</option>
                                                             <option value="unicode" ${cfg.transportGuards?.escapeMode === 'unicode' ? 'selected' : ''}>Unicode 编码</option>
                                                         </select>
                                                     </div>
