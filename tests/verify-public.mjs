@@ -99,7 +99,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.0.11');
+    assert.equal(manifest.version, '1.1.0');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');

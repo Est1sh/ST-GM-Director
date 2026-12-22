@@ -955,7 +955,7 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
 
     const floorTag = `#${targetFloor >= 0 ? targetFloor : 0}楼`;
     setStatus('running', `推演中 (${floorTag})`);
-    showTopToast('running', `正在撰写剧作导演笔记 · ${floorTag}`, `模型：${profile.model}（点击查看）`);
+    showTopToast('running', `正在撰写追更总编笔记 · ${floorTag}`, `模型：${profile.model}（点击查看）`);
 
     const preset = getActivePromptPreset(cfg);
     const readerA = buildReaderNoteXmlForTarget('stageA');
@@ -1017,7 +1017,7 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
                 if (runningAbort !== ctrl) return;
                 runtimeState.streamProgress = `思考 ${reasoningChars}c · 笔记 ${contentChars}c`;
                 if (!renderStatusThrottled(false)) return;
-                showTopToast('running', `剧作导演推演中 · ${floorTag}`, `思考 ${reasoningChars} 字 · 笔记 ${contentChars} 字`);
+                showTopToast('running', `追更总编推演中 · ${floorTag}`, `思考 ${reasoningChars} 字 · 笔记 ${contentChars} 字`);
             },
             onRetry: ({ attempt, maxRetries, delayMs, reason }) => {
                 if (runningAbort !== ctrl) return;
@@ -1026,7 +1026,7 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
                     summary: `Stage A 重试 ${attempt}/${maxRetries}（${Math.round(delayMs / 1000)}s 后）：${reason}`,
                 });
                 setStatus('retry', `重试 ${attempt}/${maxRetries}`, { error: reason });
-                showTopToast('retry', `剧作导演自动重试 (${attempt}/${maxRetries})`, `${Math.round(delayMs / 1000)}s 后重试`);
+                showTopToast('retry', `追更总编自动重试 (${attempt}/${maxRetries})`, `${Math.round(delayMs / 1000)}s 后重试`);
             },
         });
 
@@ -1112,7 +1112,7 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
             issues: failureInfo.issues,
         });
         setStatus('error', '推演失败（保留旧快照）', { error: msg });
-        showTopToast('error', '剧作导演推演失败', String(msg).slice(0, 72), { autoHideMs: 7000 });
+        showTopToast('error', '追更总编推演失败', String(msg).slice(0, 72), { autoHideMs: 7000 });
         return null;
     } finally {
         if (runningAbort === ctrl) runningAbort = null;
@@ -1175,7 +1175,7 @@ function renderOverviewAndOrb() {
         }
         const orbBtn = orbWrapEl.querySelector('#st-gmdp-orb');
         if (orbBtn) {
-            orbBtn.title = `剧作导演引擎 · ${score !== null ? `评分 ${score}/10 · ` : ''}${!cfg.enabled ? '已停用' : runtimeState.statusText}`;
+            orbBtn.title = `追更总编 · ${score !== null ? `评分 ${score}/10 · ` : ''}${!cfg.enabled ? '已停用' : runtimeState.statusText}`;
         }
     }
 
@@ -2026,13 +2026,13 @@ function mountFloatingModal() {
     bd.id = 'st-gmdp-modal-backdrop';
     bd.className = `is-hidden ${cfg.theme === 'light' ? 'st-gmdp-theme-light' : 'st-gmdp-theme-dark'}`;
     bd.innerHTML = `
-        <div id="st-gmdp-window" role="dialog" aria-modal="true" aria-label="剧作导演引擎工作台">
+        <div id="st-gmdp-window" role="dialog" aria-modal="true" aria-label="追更总编工作台">
             <div class="st-gmdp-topbar">
                 <div class="st-gmdp-brand">
                     <div class="st-gmdp-brand-mark"><i class="fa-solid fa-feather-pointed"></i></div>
                     <div style="min-width:0;">
-                        <h3 class="st-gmdp-brand-title">剧作导演引擎 · ST-GM-Director</h3>
-                        <div class="st-gmdp-brand-sub">外置双阶剧情导演 · 单章细纲 · 读者便签 · 运行日志</div>
+                        <h3 class="st-gmdp-brand-title">追更总编 · ST-GM-Director</h3>
+                        <div class="st-gmdp-brand-sub">拍细纲 · 盯评分 · 收便签——让酒馆聊天变成长篇追更</div>
                     </div>
                 </div>
                 <div class="st-gmdp-top-actions">
@@ -2164,7 +2164,7 @@ function mountFloatingModal() {
                     <section class="st-gmdp-pane" data-pane="guide">
                         <div class="st-gmdp-card">
                             <div class="st-gmdp-card-head">
-                                <span class="st-gmdp-card-title"><i class="fa-solid fa-graduation-cap"></i> 新手教程 · 3 分钟上手剧作导演引擎</span>
+                                <span class="st-gmdp-card-title"><i class="fa-solid fa-graduation-cap"></i> 新手教程 · 3 分钟上手追更总编</span>
                                 <div class="st-gmdp-btn-row">
                                     <button type="button" class="st-gmdp-btn st-gmdp-btn-sm st-gmdp-btn-primary" id="st-gmdp-guide-to-settings"><i class="fa-solid fa-plug"></i> 去配 API</button>
                                     <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-guide-copy-diag"><i class="fa-solid fa-stethoscope"></i> 复制脱敏诊断</button>
@@ -2176,7 +2176,7 @@ function mountFloatingModal() {
                                     <tr>
                                         <th style="width:20%;">体验维度</th>
                                         <th style="width:38%;">普通聊天模式</th>
-                                        <th style="width:42%;">ST-GM-Director 双阶剧作导演</th>
+                                        <th style="width:42%;">追更总编 · 双阶外置编辑</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -3500,7 +3500,7 @@ function mountFloatingOrb() {
             <button type="button" class="st-gmdp-dock-btn" data-dock="presets" title="提示词预设"><i class="fa-solid fa-scroll"></i></button>
             <button type="button" class="st-gmdp-dock-btn" data-dock="settings" title="接口与高级"><i class="fa-solid fa-sliders"></i></button>
         </div>
-        <button type="button" id="st-gmdp-orb" aria-label="打开剧作导演引擎">
+        <button type="button" id="st-gmdp-orb" aria-label="打开追更总编">
             <i class="fa-solid fa-feather-pointed"></i>
             <span class="st-gmdp-orb-score">—</span>
         </button>
@@ -3530,7 +3530,7 @@ function mountExtensionsMenuItem() {
     item.id = 'st-gmdp-menu-item';
     item.className = 'list-group-item flex-container flexGap5';
     item.style.cursor = 'pointer';
-    item.innerHTML = '<i class="fa-solid fa-feather-pointed extensionsMenuExtensionButton"></i><span>剧作导演引擎</span>';
+    item.innerHTML = '<i class="fa-solid fa-feather-pointed extensionsMenuExtensionButton"></i><span>追更总编</span>';
     item.addEventListener('click', () => {
         if (typeof window.jQuery === 'function') window.jQuery('#extensionsMenu').hide();
         openModal('overview');
@@ -3547,7 +3547,7 @@ function mountDrawerStub() {
     wrap.innerHTML = `
         <div class="inline-drawer st-gmdp-drawer">
             <div class="inline-drawer-toggle inline-drawer-header">
-                <b>剧作导演引擎 (ST-GM-Director)</b>
+                <b>追更总编 (ST-GM-Director)</b>
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content st-gmdp-stub">

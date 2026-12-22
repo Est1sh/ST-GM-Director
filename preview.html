@@ -118,7 +118,7 @@
   </div>
   <div class="mock-st-drawer">
     <div style="display:flex;align-items:center;gap:10px;">
-      <strong>剧作导演引擎 (ST-GM-Director)</strong>
+      <strong>追更总编 (ST-GM-Director)</strong>
       <span id="pv-stub-badge" class="st-gmdp-badge is-ready">8/10 · 常规演进</span>
     </div>
     <div style="display:flex;gap:6px;">
@@ -163,13 +163,13 @@
 
 <!-- 1:1 Main Studio Modal -->
 <div id="st-gmdp-modal-backdrop" class="st-gmdp-theme-dark is-hidden">
-  <div id="st-gmdp-window" role="dialog" aria-modal="true" aria-label="剧作导演引擎工作台">
+  <div id="st-gmdp-window" role="dialog" aria-modal="true" aria-label="追更总编工作台">
     <div class="st-gmdp-topbar">
       <div class="st-gmdp-brand">
         <div class="st-gmdp-brand-mark">✦</div>
         <div style="min-width:0;">
-          <h3 class="st-gmdp-brand-title">剧作导演引擎 · ST-GM-Director</h3>
-          <div class="st-gmdp-brand-sub">外置双阶剧情导演 · 单章细纲 · 读者便签 · 运行日志</div>
+          <h3 class="st-gmdp-brand-title">追更总编 · ST-GM-Director</h3>
+          <div class="st-gmdp-brand-sub">拍细纲 · 盯评分 · 收便签——让酒馆聊天变成长篇追更</div>
         </div>
       </div>
       <div class="st-gmdp-top-actions">
@@ -188,7 +188,7 @@
         <button type="button" class="st-gmdp-nav-btn" data-tab="presets">§ 提示词预设 <span class="st-gmdp-nav-tag">可改</span></button>
         <button type="button" class="st-gmdp-nav-btn" data-tab="settings">⚙ 接口与高级</button>
         <button type="button" class="st-gmdp-nav-btn" data-tab="spoiler">⛨ 后台剧透</button>
-        <div class="st-gmdp-rail-foot">v1.0.4 · MIT<br>Est1sh/ST-GM-Director<br>零改酒馆核心 · 自动更新</div>
+        <div class="st-gmdp-rail-foot">v1.1.0 · MIT<br>Est1sh/ST-GM-Director<br>零改酒馆核心 · 自动更新</div>
       </nav>
 
       <main class="st-gmdp-stage">
@@ -266,7 +266,7 @@
         <section class="st-gmdp-pane" data-pane="guide">
           <div class="st-gmdp-card">
             <div class="st-gmdp-card-head">
-              <span class="st-gmdp-card-title">★ 新手教程 · 3 分钟上手剧作导演引擎</span>
+              <span class="st-gmdp-card-title">★ 新手教程 · 3 分钟上手追更总编</span>
               <div class="st-gmdp-btn-row">
                 <button type="button" class="st-gmdp-btn st-gmdp-btn-sm st-gmdp-btn-primary" id="pv-guide-to-settings">去配 API</button>
                 <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="pv-guide-copy-diag">复制脱敏诊断</button>
@@ -275,7 +275,7 @@
             <div class="st-gmdp-hint">不需要折腾世界书、不需要改酒馆核心。它是一个外置「连载总编」，帮你把容易水日常、原地打转的聊天拉升成有悬念、有起伏、会自己往前演的故事。</div>
             <table class="st-gmdp-compare-table">
               <thead>
-                <tr><th style="width:20%;">体验维度</th><th style="width:38%;">普通聊天模式</th><th style="width:42%;">ST-GM-Director 双阶剧作导演</th></tr>
+                <tr><th style="width:20%;">体验维度</th><th style="width:38%;">普通聊天模式</th><th style="width:42%;">追更总编 · 双阶外置编辑</th></tr>
               </thead>
               <tbody>
                 <tr><td><strong>剧情推进</strong></td><td>你推一下，NPC 动一下；逛三天街、吃五顿饭还在原地打转。</td><td class="st-gmdp-compare-win">后台独立运行 1~2 条正交外部事件 <code>[X/Y]</code> 时钟，哪怕你转身离开，世界照常运转。</td></tr>
@@ -910,8 +910,8 @@ function triggerToast(kind) {
   clearFlow();
   if (kind === 'stageB_run') showToast('running', '单章细纲精排中 · #16楼', '思考 420 字 · 细纲 618 字', { actionLabel: '跳过直出', onAction: () => showToast('ready', '已跳过单章细纲', '主消息已立即放行', { autoHideMs: 3000 }) });
   else if (kind === 'stageB_ok') showToast('ready', '单章细纲已就绪 · 892 字', '5/5 栏 · 耗时 3.4s', { autoHideMs: 3600 });
-  else if (kind === 'stageA_run') showToast('running', '正在撰写剧作导演笔记 · #17楼', '思考 1,120 字 · 笔记 1,640 字');
-  else if (kind === 'stageA_retry') showToast('retry', '剧作导演自动重试 (1/2)', '2s 后重试 · 缺少 [X/Y] 时钟');
+  else if (kind === 'stageA_run') showToast('running', '正在撰写追更总编笔记 · #17楼', '思考 1,120 字 · 笔记 1,640 字');
+  else if (kind === 'stageA_retry') showToast('retry', '追更总编自动重试 (1/2)', '2s 后重试 · 缺少 [X/Y] 时钟');
   else if (kind === 'stageA_ok') { state.score = 9; renderHero(); showToast('ready', '导演笔记已就绪 · 评分 9/10（常规演进）', '#17楼 · 6.4s', { autoHideMs: 5000 }); }
   else if (kind === 'error') showToast('error', '单章细纲已自动跳过', '请求超时或拒答，已 Fail-Open 直出正文', { autoHideMs: 4800 });
 }
@@ -919,7 +919,7 @@ function runFullFlow() {
   clearFlow();
   showToast('running', '单章细纲精排中 · #17楼', '思考 180 字 · 细纲 0 字', { actionLabel: '跳过直出', onAction: () => { clearFlow(); showToast('ready', '已跳过单章细纲', '直出正文', { autoHideMs: 2800 }); } });
   flowTimers.push(setTimeout(() => showToast('ready', '单章细纲已就绪 · 892 字', '正文流式生成中…'), 2000));
-  flowTimers.push(setTimeout(() => showToast('running', '正在撰写剧作导演笔记 · #17楼', '思考 920 字 · 笔记 1,450 字'), 3600));
+  flowTimers.push(setTimeout(() => showToast('running', '正在撰写追更总编笔记 · #17楼', '思考 920 字 · 笔记 1,450 字'), 3600));
   flowTimers.push(setTimeout(() => { state.score = 9; renderHero(); showToast('ready', '导演笔记已就绪 · 评分 9/10', '#17楼 · 演示完毕', { autoHideMs: 5000 }); }, 5400));
 }
 
@@ -1010,7 +1010,7 @@ const pvCopyDiag = () => {
   const p = activePreset();
   const report = JSON.stringify({
     format: 'st-gm-director-diagnostics',
-    version: '1.0.4-preview',
+    version: '1.1.0-preview',
     privacyNote: '不含任何 API Key、自定义请求头密钥、正文、导演笔记、细纲或读者留言原文。',
     preset: { id: p.id, stageAChars: assemble(p, 'stageA').length, stageBChars: assemble(p, 'stageB').length },
     readerNote: { effectiveWeight: state.weight, effectiveScope: state.scope, effectiveEnabled: document.getElementById('pv-note-enable').checked },
