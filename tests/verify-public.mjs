@@ -106,7 +106,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.4.5');
+    assert.equal(manifest.version, '1.4.6');
     assert.equal(APP_VERSION, manifest.version);
     assert.equal(fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim(), manifest.version);
     assert.equal(manifest.auto_update, true);
@@ -292,6 +292,7 @@ test('index.js regression gates: turn-note survival, debounce, foreground recove
     assert.ok(idx.includes('matchingSnapshotExists(ctx, floorIndex)'), 'Stage A recovery must avoid duplicate snapshots');
     assert.ok(idx.includes('autoDirectorWakeRequested'), 'A rewrite settling during Stage A must schedule one latest-floor retry');
     assert.ok(idx.includes('autoDirectorLastAttemptSignature'), 'Foreground recovery must not repeatedly retry the same failed request');
+    assert.ok(fs.readFileSync(path.join(ROOT, 'src/director-api.js'), 'utf8').includes('looksLikeSsePayload'), 'Director API must detect SSE even when the content type is mislabeled');
     assert.ok(idx.includes("actionLabel: '查看日志与排错'"), 'Failure toast must link to runtime logs');
     assert.ok(idx.includes('发给大纲（Stage A）') && idx.includes('发给细纲（Stage B）'), 'Reader note routing must distinguish outline and chapter blueprint');
     assert.ok(idx.includes("id=\"st-gmdp-update-check-btn\"") && idx.includes('void maybeCheckForUpdate(true)'), 'Public edition must support manual and forced open-time update checks');

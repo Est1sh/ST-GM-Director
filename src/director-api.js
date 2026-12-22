@@ -252,6 +252,14 @@ export function parseSseLine(line) {
     return { done: false, contentChunk, reasoningChunk, toolCallChunk, finishReason };
 }
 
+function looksLikeSsePayload(text) {
+    const lines = String(text ?? '').split(/\r\n?|\n/).map(line => line.trim());
+    const firstDataLine = lines.find(line => line && !line.startsWith(':'));
+    if (!firstDataLine) return false;
+    if (/^data:\s*(?:\{|\[DONE\])/i.test(firstDataLine)) return true;
+    return /^event:/i.test(firstDataLine) && lines.some(line => /^data:\s*(?:\{|\[DONE\])/i.test(line));
+}
+
 export async function readSseDirectorStream(resp, { onProgress = null } = {}) {
     const reader = resp.body?.getReader?.();
     if (!reader && !resp.text) return extractContentAndReasoningFromJson(await resp.json());
@@ -446,6 +454,10 @@ async function singleGenerateCall(config, messages, { signal, getRequestHeaders,
         const rawBodyText = await resp.text();
         if (/^\s*<(?:!doctype\s+html|html|head|body)\b/i.test(rawBodyText)) {
             throw new DirectorApiError('接口返回 HTML 网页，请检查接口地址或网关状态', { retryable: false });
+        }
+        if (looksLikeSsePayload(rawBodyText)) {
+            const streamRes = await readSseDirectorStream({ body: null, text: async () => rawBodyText }, { onProgress });
+            return { ...unwrapTransportResponse(streamRes, guarded.meta), transportTags: guarded.meta.activeTags };
         }
         let data;
         try {

@@ -490,7 +490,7 @@ async function main() {
         globalThis.fetch = async (url, init) => {
             if (String(url).includes('raw.githubusercontent.com/Est1sh/ST-GM-Director/main/manifest.json')) {
                 remoteUpdateChecks++;
-                return { ok: true, status: 200, async json() { return { version: '1.4.4' }; } };
+                return { ok: true, status: 200, async json() { return { version: '1.4.5' }; } };
             }
             if (String(url).includes('/status')) {
                 return {

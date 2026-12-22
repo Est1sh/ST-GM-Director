@@ -40,6 +40,21 @@ test('buffered WebView replies handle SSE and JSON even without a stream reader'
     }
 });
 
+test('mislabelled SSE response still separates reasoning from final content', async () => {
+    const finalXml = '<rebuild_verdict>KEEP_EVOLVE</rebuild_verdict><appeal_score>8</appeal_score>';
+    const body = [
+        `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: '先检查剧情因果。' }, finish_reason: null }] })}`,
+        `data: ${JSON.stringify({ choices: [{ delta: { content: finalXml }, finish_reason: null }] })}`,
+        `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}`,
+        'data: [DONE]',
+    ].join('\n\n');
+    const result = await callDirectorWithRetry({ ...config, stream: true }, messages, {
+        fetchImpl: async () => new Response(body, { headers: { 'content-type': 'text/plain; charset=utf-8' } }),
+    });
+    assert.equal(result.rawContent, finalXml);
+    assert.equal(result.rawReasoning, '先检查剧情因果。');
+});
+
 test('aborting while reading a JSON body cannot yield a successful result', async () => {
     const ctrl = new AbortController();
     await assert.rejects(callDirectorWithRetry(config, messages, {
