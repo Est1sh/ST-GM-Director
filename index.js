@@ -13,6 +13,7 @@
  */
 
 import { getContext } from '../../../extensions.js';
+import { edition } from './src/edition.js';
 import { extension_prompt_types, extension_prompt_roles } from '../../../../script.js';
 import {
     APP_VERSION,
@@ -109,7 +110,8 @@ import {
     triggerExtensionUpdate,
 } from './src/update-checker.js';
 
-const RUNTIME_SYM = Symbol.for('st.gm-director-public.runtime');
+const RUNTIME_SYM = Symbol.for(edition.runtime);
+const UI = edition.ui;
 
 const DEFAULT_SETTINGS = Object.freeze({
     settingsVersion: 1,
@@ -201,6 +203,7 @@ const DEFAULT_SETTINGS = Object.freeze({
 
     // Optional transport compatibility guards (all default OFF)
     transportGuards: { ...DEFAULT_TRANSPORT_GUARDS },
+    ...edition.defaults,
 });
 
 const VERDICT_LABELS = {
@@ -462,6 +465,7 @@ function getSettings() {
         ctx.extensionSettings[SETTINGS_KEY] = structuredClone(DEFAULT_SETTINGS);
     }
     const cfg = ctx.extensionSettings[SETTINGS_KEY];
+    edition.migrate?.(cfg);
     for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
         if (cfg[k] === undefined) cfg[k] = structuredClone(v);
     }
@@ -477,6 +481,10 @@ function getSettings() {
 function saveSettings() {
     const ctx = getContext();
     ctx?.saveSettingsDebounced?.();
+}
+
+function requestSettings(ctx, cfg = getSettings()) {
+    return edition.requestSettings?.(ctx, cfg) ?? cfg;
 }
 
 async function saveChatMeta() {
@@ -557,6 +565,7 @@ function buildLiveSlotPayload(beforeFloorIndex = null, genType = '') {
     }
     const chat = Array.isArray(ctx.chat) ? ctx.chat : [];
     const t = String(genType || '').toLowerCase();
+    beforeFloorIndex ??= edition.activeFloor?.(cfg);
     const effectiveBefore = Number.isInteger(beforeFloorIndex)
         ? beforeFloorIndex
         : ((t === 'swipe' || t === 'regenerate') && chat.length > 0 && !chat[chat.length - 1]?.is_user ? chat.length - 1 : null);
@@ -780,8 +789,9 @@ function renderStatusThrottled(force = false) {
 async function runChapterArchitectOnceForCycle(type, { source = 'generate_interceptor' } = {}) {
     const ctx = getContext();
     if (!ctx) return null;
-    const cfg = getSettings();
+    const cfg = requestSettings(ctx);
     if (!cfg.enabled || !cfg.chapterArchitectEnabled) return null;
+    if (Number.isInteger(edition.activeFloor?.(cfg))) return null;
 
     const cycleAtStart = generationCycleSeq;
     if (cycleAtStart > 0 && architectHandledCycleSeq === cycleAtStart) {
@@ -800,6 +810,10 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
     }
 
     try {
+        if (edition.beforeRequest && !await edition.beforeRequest({
+            ctx, cfg, stage: 'B', signal: ctrl.signal, getContext,
+            onWaiting: () => setArchitectStatus('running', '等待变量同步'),
+        })) return null;
         const result = await executeChapterArchitectRun({
             ctx,
             cfg,
@@ -909,10 +923,10 @@ async function runChapterArchitectOnceForCycle(type, { source = 'generate_interc
     }
 }
 
-async function stGmDirectorPublicInterceptor(_coreChat, _contextSize, _abort, type) {
+async function directorInterceptor(_coreChat, _contextSize, _abort, type) {
     await runChapterArchitectOnceForCycle(type, { source: 'generate_interceptor' });
 }
-globalThis.stGmDirectorPublicInterceptor = stGmDirectorPublicInterceptor;
+globalThis[edition.interceptor] = directorInterceptor;
 
 async function handleChatCompletionSettingsReady(generateData) {
     const cfg = getSettings();
@@ -928,7 +942,8 @@ async function handleChatCompletionSettingsReady(generateData) {
 async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
     const ctx = getContext();
     if (!ctx) return null;
-    const cfg = getSettings();
+    const cfg = requestSettings(ctx);
+    if (mode === 'auto' && Number.isInteger(edition.activeFloor?.(cfg))) return null;
     if (!cfg.enabled && mode === 'auto') return null;
 
     const profile = resolveApiProfile(cfg, cfg.activeProfileId);
@@ -981,6 +996,11 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
         : null;
 
     try {
+        if (edition.beforeRequest && !await edition.beforeRequest({
+            ctx, cfg, stage: 'A', targetFloor, mode: effectiveMode, signal: ctrl.signal, getContext,
+            onWaiting: () => setStatus('running', `等待变量同步 (${floorTag})`),
+        })) return null;
+        if (ctrl.signal.aborted || getContext()?.chatId !== targetChatId) return null;
         const bundle = await buildDirectorContextBundle(ctx, {
             settings: cfg,
             previousSnapshot,
@@ -1159,6 +1179,25 @@ function applyThemeClass() {
     }
 }
 
+function toggleButton(id, label, icon, checked = false) {
+    return `<button type="button" id="${UI}-${id}" class="st-gmdp-toggle" role="switch"
+        aria-label="${escapeHtml(label)}" aria-checked="${Boolean(checked)}">
+        <i aria-hidden="true" class="fa-solid fa-${icon}"></i><span>${escapeHtml(label)}</span>
+        <span class="st-gmdp-toggle-state" aria-hidden="true"></span></button>`;
+}
+
+function showToggle(button, value) {
+    button?.setAttribute('aria-checked', String(Boolean(value)));
+}
+
+function bindToggle(button, change) {
+    button?.addEventListener('click', () => {
+        const next = button.getAttribute('aria-checked') !== 'true';
+        showToggle(button, next);
+        change(next);
+    });
+}
+
 function renderOverviewAndOrb() {
     const ctx = getContext();
     const cfg = getSettings();
@@ -1199,6 +1238,9 @@ function renderOverviewAndOrb() {
 
     if (!modalRootEl) return;
 
+    showToggle(modalRootEl.querySelector('#st-gmdp-enabled'), cfg.enabled);
+    showToggle(modalRootEl.querySelector('#st-gmdp-autorun'), cfg.autoRunAfterTurn);
+    showToggle(modalRootEl.querySelector('#st-gmdp-arch-quick'), cfg.chapterArchitectEnabled);
     const statusBadge = modalRootEl.querySelector('#st-gmdp-status-badge');
     if (statusBadge) {
         statusBadge.className = `st-gmdp-badge is-${phase}`;
@@ -1396,7 +1438,8 @@ function renderOverviewAndOrb() {
     // 3-step onboarding banner (auto-hidden once API URL & model are configured)
     const banner = modalRootEl.querySelector('#st-gmdp-onboarding-banner');
     if (banner) {
-        const prof = resolveApiProfile(cfg, cfg.activeProfileId);
+        const effective = requestSettings(ctx, cfg);
+        const prof = resolveApiProfile(effective, effective.activeProfileId);
         const hasApi = Boolean(normalizeBaseUrl(prof.apiUrl) && String(prof.model || '').trim());
         banner.classList.toggle('is-hidden', hasApi);
         const s1 = banner.querySelector('[data-onb-step="1"]');
@@ -1421,7 +1464,6 @@ function renderOverviewAndOrb() {
     modalRootEl.querySelectorAll('[data-audit-mode]').forEach(btn => btn.classList.toggle('is-active', btn.dataset.auditMode === curAudit));
     const curRegen = ['adaptive', 'always', 'reuse'].includes(cfg.architectRegenMode) ? cfg.architectRegenMode : 'adaptive';
     modalRootEl.querySelectorAll('[data-arch-regen]').forEach(btn => btn.classList.toggle('is-active', btn.dataset.archRegen === curRegen));
-    modalRootEl.querySelectorAll('[data-arch-toggle]').forEach(btn => btn.classList.toggle('is-active', (btn.dataset.archToggle === 'on') === Boolean(cfg.chapterArchitectEnabled)));
     const regenDescEl = modalRootEl.querySelector('#st-gmdp-arch-regen-desc');
     if (regenDescEl) {
         const rmMap = {
@@ -1457,7 +1499,7 @@ function renderReaderNoteViews() {
         const cnt = stickyEl.querySelector('#st-gmdp-sticky-count');
         const titleEl = stickyEl.querySelector('#st-gmdp-sticky-title-text');
         const rib = stickyEl.querySelector('#st-gmdp-sticky-ribbon');
-        if (en) en.checked = chatNote.enabled;
+        showToggle(en, chatNote.enabled);
         if (ta && document.activeElement !== ta) ta.value = chatNote.content;
         if (cnt) cnt.textContent = `${chatNote.content.trim().length} 字`;
         if (titleEl) titleEl.textContent = isHigh ? '编辑指令（高权重）' : '读者便签（低权重）';
@@ -1487,7 +1529,7 @@ function renderReaderNoteViews() {
     const cc = modalRootEl.querySelector('#st-gmdp-note-count');
     const mainRib = modalRootEl.querySelector('#st-gmdp-note-ribbon');
     const prevTitle = modalRootEl.querySelector('#st-gmdp-note-preview-title');
-    if (ce) ce.checked = chatNote.enabled;
+    showToggle(ce, chatNote.enabled);
     if (ct && document.activeElement !== ct) ct.value = chatNote.content;
     if (cc) cc.textContent = `${chatNote.content.trim().length} 字`;
     if (mainRib) {
@@ -1508,7 +1550,7 @@ function renderReaderNoteViews() {
     const isGlobalHigh = globalNote.weight === 'high';
     const ge = modalRootEl.querySelector('#st-gmdp-gnote-enable');
     const gt = modalRootEl.querySelector('#st-gmdp-gnote-text');
-    if (ge) ge.checked = globalNote.enabled;
+    showToggle(ge, globalNote.enabled);
     if (gt && document.activeElement !== gt) gt.value = globalNote.content;
     modalRootEl.querySelectorAll('[data-gnote-weight]').forEach(btn => {
         const match = btn.dataset.gnoteWeight === globalNote.weight;
@@ -1995,6 +2037,7 @@ function renderUpdateBanner() {
 }
 
 async function maybeCheckForUpdate(force = false) {
+    if (!edition.updates) return;
     if (updateState.checking || updateState.updated) return;
     updateState.checking = true;
     try {
@@ -2012,6 +2055,7 @@ async function maybeCheckForUpdate(force = false) {
 }
 
 async function handleOneClickUpdate() {
+    if (!edition.updates) return;
     if (updateState.updated) {
         if (typeof window !== 'undefined' && window.location) window.location.reload();
         return;
@@ -2257,9 +2301,10 @@ function mountFloatingModal() {
                     <button type="button" class="st-gmdp-nav-btn" data-tab="notes"><i class="fa-regular fa-comments st-gmdp-nav-icon"></i> 读者便签 <span class="st-gmdp-nav-tag">双权重</span></button>
                     <button type="button" class="st-gmdp-nav-btn" data-tab="presets"><i class="fa-solid fa-scroll st-gmdp-nav-icon"></i> 提示词预设 <span class="st-gmdp-nav-tag">可改</span></button>
                     <button type="button" class="st-gmdp-nav-btn" data-tab="settings"><i class="fa-solid fa-sliders st-gmdp-nav-icon"></i> 接口与高级</button>
+                    ${edition.navigation || ''}
                     <button type="button" class="st-gmdp-nav-btn" data-tab="spoiler"><i class="fa-solid fa-lock st-gmdp-nav-icon"></i> 后台剧透</button>
                     <div class="st-gmdp-rail-foot">
-                        v${APP_VERSION} · MIT<br>零改酒馆核心 · 自动更新
+                        v${APP_VERSION} · MIT
                     </div>
                 </nav>
 
@@ -2294,17 +2339,18 @@ function mountFloatingModal() {
                             </div>
                         </div>
                         <div class="st-gmdp-hero" id="st-gmdp-hero-card"></div>
-                        <div class="st-gmdp-card">
+                        <div class="st-gmdp-card st-gmdp-console">
                             <div class="st-gmdp-card-head">
+                                <span class="st-gmdp-card-title"><i class="fa-solid fa-sliders"></i> 推演控制</span>
                                 <div class="st-gmdp-btn-row">
                                     <span id="st-gmdp-status-badge" class="st-gmdp-badge is-idle">待机中</span>
                                     <span id="st-gmdp-note-active-badge" class="st-gmdp-pill">读者便签未启用</span>
                                 </div>
-                                <div class="st-gmdp-check-row">
-                                    <label><input type="checkbox" id="st-gmdp-enabled" ${cfg.enabled ? 'checked' : ''} /> 启用注入</label>
-                                    <label><input type="checkbox" id="st-gmdp-autorun" ${cfg.autoRunAfterTurn ? 'checked' : ''} /> 定稿自动推演</label>
-                                    <label><input type="checkbox" id="st-gmdp-arch-quick" ${cfg.chapterArchitectEnabled ? 'checked' : ''} /> 发包前单章细纲</label>
-                                </div>
+                            </div>
+                            <div class="st-gmdp-toggle-grid" role="group" aria-label="推演开关">
+                                ${toggleButton('enabled', '启用注入', 'power-off', cfg.enabled)}
+                                ${toggleButton('autorun', '定稿自动推演', 'arrows-rotate', cfg.autoRunAfterTurn)}
+                                ${toggleButton('arch-quick', '发包前单章细纲', 'list-check', cfg.chapterArchitectEnabled)}
                             </div>
                             <div id="st-gmdp-word-alert" class="st-gmdp-warn-note" style="display:none;flex-direction:column;gap:8px;margin-top:8px;">
                                 <div><strong>提醒：你已开启「发包前单章细纲」，但还没填目标正文字数。</strong>建议立刻填入你预设里要求的正文区间（例如 <code>1000~2000</code>），细纲建议长度会自动跟着正文体量缩放，不会写出过重或过干的骨架。如果你靠主预设里的字数宏动态控制，也可以在「接口与高级 → 字数宏」里填写宏名。</div>
@@ -2320,13 +2366,15 @@ function mountFloatingModal() {
                                 <summary style="cursor:pointer;font-size:12px;color:var(--gmdp-ink-dim);">查看最近一次失败详情（仅存本地内存，不进存档或脱敏报告）</summary>
                                 <pre class="st-gmdp-readonly-pre" id="st-gmdp-failure-pre" style="margin-top:6px;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;"></pre>
                             </details>
-                            <div class="st-gmdp-btn-row">
+                            <div class="st-gmdp-btn-row st-gmdp-run-actions">
                                 <button type="button" class="st-gmdp-btn st-gmdp-btn-primary" id="st-gmdp-run-auto"><i class="fa-solid fa-play"></i> 重推当前楼</button>
                                 <button type="button" class="st-gmdp-btn" id="st-gmdp-run-rebuild"><i class="fa-solid fa-rotate"></i> 强制推倒重构</button>
                                 <button type="button" class="st-gmdp-btn" id="st-gmdp-run-genesis"><i class="fa-solid fa-seedling"></i> 开局预推</button>
-                                <button type="button" class="st-gmdp-btn" id="st-gmdp-err-open-logs"><i class="fa-solid fa-terminal"></i> 运行日志</button>
-                                <button type="button" class="st-gmdp-btn" id="st-gmdp-export-chat"><i class="fa-solid fa-download"></i> 导出本聊快照</button>
-                                <button type="button" class="st-gmdp-btn st-gmdp-btn-danger" id="st-gmdp-clear-chat"><i class="fa-regular fa-trash-can"></i> 清空本聊</button>
+                                <div class="st-gmdp-btn-row st-gmdp-utility">
+                                    <button type="button" class="st-gmdp-btn" id="st-gmdp-err-open-logs" title="运行日志" aria-label="运行日志"><i class="fa-solid fa-terminal"></i></button>
+                                    <button type="button" class="st-gmdp-btn" id="st-gmdp-export-chat" title="导出本聊快照" aria-label="导出本聊快照"><i class="fa-solid fa-download"></i></button>
+                                    <button type="button" class="st-gmdp-btn st-gmdp-btn-danger" id="st-gmdp-clear-chat" title="清空本聊快照" aria-label="清空本聊快照"><i class="fa-regular fa-trash-can"></i></button>
+                                </div>
                             </div>
                         </div>
                         <div class="st-gmdp-card">
@@ -2337,7 +2385,6 @@ function mountFloatingModal() {
                                     <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-ov-sticky"><i class="fa-regular fa-note-sticky"></i> 弹出读者便签</button>
                                 </div>
                             </div>
-                            <div class="st-gmdp-hint">高频参数放在这里随手调：目标字数填 0 代表随正文动态适配；不懂「注入位置」保持默认「聊天内 IN_CHAT」最稳妥。</div>
                             <div class="st-gmdp-field-grid-3">
                                 <div class="st-gmdp-field">
                                     <label>目标单章最小字数（0=动态）</label>
@@ -2603,9 +2650,7 @@ function mountFloatingModal() {
                                 <span><strong>低权重 · 仅作参考 · 作家可自由采纳或忽略</strong>：模型会把这里理解为连载评论区里读者的随口许愿、偏好或吐槽，只在自然契合因果与人设时吸纳。</span>
                             </div>
                             <div class="st-gmdp-card-head">
-                                <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;">
-                                    <input type="checkbox" id="st-gmdp-note-enable" /> 启用本聊便签
-                                </label>
+                                ${toggleButton('note-enable', '本聊便签', 'note-sticky')}
                                 <div class="st-gmdp-btn-row">
                                     <div class="st-gmdp-segmented" title="切换指令权重模式">
                                         <button type="button" class="st-gmdp-seg-btn" data-note-weight="low">低权重 · 读者建议</button>
@@ -2640,9 +2685,7 @@ function mountFloatingModal() {
                                     <button type="button" class="st-gmdp-seg-btn" data-gnote-weight="high">高权重 · 编辑</button>
                                 </div>
                             </div>
-                            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
-                                <input type="checkbox" id="st-gmdp-gnote-enable" /> 启用全局默认便签
-                            </label>
+                            ${toggleButton('gnote-enable', '全局默认便签', 'globe')}
                             <textarea class="st-gmdp-textarea" id="st-gmdp-gnote-text" style="min-height:76px;" placeholder="可填跨存档通用的阅读口味……"></textarea>
                         </div>
 
@@ -2773,10 +2816,6 @@ function mountFloatingModal() {
                                 <span class="st-gmdp-card-title">Stage B · 发包前单章细纲</span>
                                 <span class="st-gmdp-pill">默认沿用上方主 API 连接</span>
                             </div>
-                            <div class="st-gmdp-segmented is-wide" role="group" aria-label="发包前单章细纲开关">
-                                <button type="button" class="st-gmdp-seg-btn ${cfg.chapterArchitectEnabled ? 'is-active' : ''}" data-arch-toggle="on">已开启（发消息前先写细纲）</button>
-                                <button type="button" class="st-gmdp-seg-btn ${!cfg.chapterArchitectEnabled ? 'is-active' : ''}" data-arch-toggle="off">已关闭（直出正文）</button>
-                            </div>
                             <div class="st-gmdp-hint">默认直接继承上方 API 地址、密钥、模型与思考强度（输出上限默认 32000，如需微调可在下方高级设置里改）；报错或超时会自动跳过，绝不卡框。</div>
                             <div class="st-gmdp-field" style="margin-top:4px;">
                                 <label>重新生成 / Swipe 时要不要重抽细纲</label>
@@ -2837,10 +2876,7 @@ function mountFloatingModal() {
                                     </div>
                                 </div>
                                 <div class="st-gmdp-divider"></div>
-                                <div class="st-gmdp-card-title">Stage B 高级参数与战斗/场外跳过正则</div>
-                                <div class="st-gmdp-check-row">
-                                    <label><input type="checkbox" id="st-gmdp-arch-skip-combat" ${cfg.architectSkipInCombat ? 'checked' : ''} /> 按正则跳过战斗回合</label>
-                                </div>
+                                <div class="st-gmdp-card-title">Stage B 高级参数</div>
                                 <div class="st-gmdp-field-grid-3">
                                     <div class="st-gmdp-field">
                                         <label>细纲 API 配置</label>
@@ -3058,6 +3094,7 @@ function mountFloatingModal() {
                         </details>
                     </section>
 
+                    ${edition.pane?.({ cfg, toggleButton, escapeHtml }) || ''}
                     <!-- Spoiler -->
                     <section class="st-gmdp-pane" data-pane="spoiler">
                         <div id="st-gmdp-spoiler-area"></div>
@@ -3174,17 +3211,11 @@ function mountFloatingModal() {
     });
     bd.querySelectorAll('.st-gmdp-nav-btn').forEach(btn => btn.addEventListener('click', () => setActiveTab(btn.dataset.tab)));
 
-    bindCheck('#st-gmdp-enabled', 'enabled', () => { applyExtensionPrompt(null); renderOverviewAndOrb(); });
-    bindCheck('#st-gmdp-autorun', 'autoRunAfterTurn');
-    bd.querySelectorAll('[data-arch-toggle]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const on = btn.dataset.archToggle === 'on';
-            const s = getSettings();
-            s.chapterArchitectEnabled = on;
-            const q = bd.querySelector('#st-gmdp-arch-quick');
-            if (q) q.checked = on;
-            saveSettings(); applyExtensionPrompt(null); renderOverviewAndOrb();
-        });
+    bindToggle(bd.querySelector('#st-gmdp-enabled'), value => {
+        getSettings().enabled = value; saveSettings(); applyExtensionPrompt(null); renderOverviewAndOrb();
+    });
+    bindToggle(bd.querySelector('#st-gmdp-autorun'), value => {
+        getSettings().autoRunAfterTurn = value; saveSettings(); renderOverviewAndOrb();
     });
     bd.querySelectorAll('[data-arch-regen]').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -3195,8 +3226,9 @@ function mountFloatingModal() {
             saveSettings(); renderOverviewAndOrb();
         });
     });
-    bindCheck('#st-gmdp-arch-quick', 'chapterArchitectEnabled', () => { applyExtensionPrompt(null); renderOverviewAndOrb(); });
-    bindCheck('#st-gmdp-arch-skip-combat', 'architectSkipInCombat');
+    bindToggle(bd.querySelector('#st-gmdp-arch-quick'), value => {
+        getSettings().chapterArchitectEnabled = value; saveSettings(); applyExtensionPrompt(null); renderOverviewAndOrb();
+    });
     bindCheck('#st-gmdp-note-to-a', 'readerNoteToStageA');
     bindCheck('#st-gmdp-note-to-b', 'readerNoteToStageB');
     bindCheck('#st-gmdp-note-to-main', 'readerNoteToMain', () => applyExtensionPrompt(null));
@@ -3215,6 +3247,10 @@ function mountFloatingModal() {
     bindCheck('#st-gmdp-stream', 'stream');
     bindCheck('#st-gmdp-skip0', 'skipFirstMessage');
     bindCheck('#st-gmdp-show-orb', 'showFloatingOrb', v => orbWrapEl?.classList.toggle('is-hidden', !v));
+    edition.bindControls?.({
+        bd, bindCheck, bindVal, bindToggle, getSettings, saveSettings,
+        applyExtensionPrompt, renderOverviewAndOrb,
+    });
 
     // Global worldbook opt-in multi-select picker (safe dynamic import for headless tests)
     const wbListEl = bd.querySelector('#st-gmdp-extra-wb-list');
@@ -3612,7 +3648,9 @@ function mountFloatingModal() {
         const s = getSettings(); s.globalReaderNote = { ...normalizeReaderNote(s.globalReaderNote), content, updatedAt: Date.now() };
         saveSettings(); applyExtensionPrompt(null); renderReaderNoteViews(); renderOverviewAndOrb();
     }, 350);
-    bd.querySelector('#st-gmdp-note-enable')?.addEventListener('change', e => { chatNoteSave.flush(); void updateChatNote({ enabled: e.target.checked }); });
+    bindToggle(bd.querySelector('#st-gmdp-note-enable'), enabled => {
+        chatNoteSave.flush(); void updateChatNote({ enabled });
+    });
     bd.querySelector('#st-gmdp-note-text')?.addEventListener('input', e => {
         const val = e.target.value;
         const cnt = bd.querySelector('#st-gmdp-note-count');
@@ -3627,9 +3665,9 @@ function mountFloatingModal() {
         const ctx = getContext(); if (!ctx?.chatMetadata) return;
         clearChatReaderNote(ctx.chatMetadata); await saveChatMeta(); applyExtensionPrompt(null); renderReaderNoteViews(); renderOverviewAndOrb();
     });
-    bd.querySelector('#st-gmdp-gnote-enable')?.addEventListener('change', e => {
+    bindToggle(bd.querySelector('#st-gmdp-gnote-enable'), enabled => {
         globalNoteSave.flush();
-        const s = getSettings(); s.globalReaderNote = { ...normalizeReaderNote(s.globalReaderNote), enabled: e.target.checked, updatedAt: Date.now() };
+        const s = getSettings(); s.globalReaderNote = { ...normalizeReaderNote(s.globalReaderNote), enabled, updatedAt: Date.now() };
         saveSettings(); applyExtensionPrompt(null); renderReaderNoteViews(); renderOverviewAndOrb();
     });
     bd.querySelectorAll('[data-gnote-weight]').forEach(btn => btn.addEventListener('click', () => {
@@ -3850,9 +3888,7 @@ function mountStickyNote() {
         <div class="st-gmdp-sticky-body">
             <div class="st-gmdp-lowweight-ribbon" id="st-gmdp-sticky-ribbon">仅作评论区参考 · 作家自由采纳或忽略</div>
             <div class="st-gmdp-card-head">
-                <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;cursor:pointer;">
-                    <input type="checkbox" id="st-gmdp-sticky-enable" /> 启用
-                </label>
+                ${toggleButton('sticky-enable', '本聊便签', 'note-sticky')}
                 <div class="st-gmdp-segmented">
                     <button type="button" class="st-gmdp-seg-btn" data-sticky-scope="turn">本轮</button>
                     <button type="button" class="st-gmdp-seg-btn" data-sticky-scope="persistent">持续</button>
@@ -3892,7 +3928,9 @@ function mountStickyNote() {
     activeStickyNoteTask = stickyTextSave;
     el.querySelector('#st-gmdp-sticky-close')?.addEventListener('click', () => { stickyTextSave.flush(); toggleStickyNote(false); });
     el.querySelector('#st-gmdp-sticky-more')?.addEventListener('click', () => { stickyTextSave.flush(); openModal('notes'); });
-    el.querySelector('#st-gmdp-sticky-enable')?.addEventListener('change', e => { stickyTextSave.flush(); void update({ enabled: e.target.checked }); });
+    bindToggle(el.querySelector('#st-gmdp-sticky-enable'), enabled => {
+        stickyTextSave.flush(); void update({ enabled });
+    });
     el.querySelector('#st-gmdp-sticky-text')?.addEventListener('input', e => {
         const val = e.target.value;
         const cnt = el.querySelector('#st-gmdp-sticky-count');
@@ -4016,6 +4054,7 @@ function initExtension() {
         const floor = Number(id);
         void runDirector({ mode: 'auto', floorIndex: Number.isInteger(floor) ? floor : null });
     });
+    edition.installHooks?.({ ctx, runDirector, getSettings });
 
     on(events.GENERATION_STARTED, (type, _options, dryRun) => {
         if (dryRun) return;
@@ -4084,7 +4123,7 @@ function initExtension() {
     syncTimelineAndPrompt();
     void loadStRegexEngine().then(eng => { if (eng) syncTimelineAndPrompt(); });
 
-    globalThis.STGMDirectorPublicAPI = {
+    const api = {
         version: APP_VERSION,
         openModal,
         closeModal,
@@ -4098,7 +4137,9 @@ function initExtension() {
         buildSanitizedDiagnosticReport: () => buildSanitizedDiagnosticReport(getContext(), getSettings()),
         lockSpoilers,
     };
-    globalThis[RUNTIME_SYM] = globalThis.STGMDirectorPublicAPI;
+    edition.extendApi?.(api, getSettings);
+    globalThis[edition.apiName] = api;
+    globalThis[RUNTIME_SYM] = api;
 }
 
 if (typeof jQuery === 'function') {

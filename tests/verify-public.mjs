@@ -99,12 +99,14 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.3.3');
+    assert.equal(manifest.version, '1.4.0');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
     assert.equal(SETTINGS_KEY, 'st_gm_director_public');
     assert.equal(METADATA_KEY, 'st_gm_director_public');
+    const edition = fs.readFileSync(path.join(ROOT, 'src/edition.js'), 'utf8');
+    assert.ok(edition.includes("ui: 'st-gmdp'") && edition.includes('settingsKey:'));
 
     // SHA-256 byte-window blacklist keeps leak detection active without storing private plaintext strings
     const forbiddenHashes = [
@@ -132,7 +134,7 @@ test('static purity: manifest & namespace & zero private couplings', () => {
     const files = [
         'manifest.json', 'index.js', 'style.css', 'preview.html', 'README.md', 'LICENSE',
         'tests/verify-public.mjs',
-        'src/state-store.js', 'src/reader-notes.js', 'src/prompt-presets.js',
+        'src/edition.js', 'src/state-store.js', 'src/reader-notes.js', 'src/prompt-presets.js',
         'src/director-prompt.js', 'src/architect-prompt.js', 'src/director-api.js',
         'src/context-builder.js', 'src/architect-runner.js', 'src/worldbook-reader.js',
         'src/transport-guards.js', 'src/runtime-log.js',
@@ -272,6 +274,8 @@ test('index.js regression gates: turn-note survival, debounce, AbortController, 
     assert.ok(idx.includes('draggableAbortControllers'), 'Bug #3 fix missing: AbortController cleanup in makeDraggable');
     assert.ok(idx.includes('buildSanitizedDiagnosticReport'), 'Missing sanitized diagnostic report builder');
     assert.ok(idx.includes('redactSecretString'), 'Missing secret redaction helper');
+    assert.ok(idx.includes('function toggleButton(') && idx.includes('aria-checked'), 'Main controls must use accessible state buttons');
+    assert.ok(fs.readFileSync(path.join(ROOT, 'style.css'), 'utf8').includes('.st-gmdp-toggle[aria-checked="true"]'), 'active controls must use the main accent state');
     assert.equal(idx.includes('接口与规则'), false, 'Stale tab name 接口与规则 leaked in index.js');
     assert.equal(fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8').includes('接口与规则'), false, 'Stale tab name 接口与规则 leaked in README.md');
     assert.equal(fs.readFileSync(path.join(ROOT, 'src/prompt-presets.js'), 'utf8').includes('接口与规则'), false, 'Stale tab name 接口与规则 leaked in prompt-presets.js');

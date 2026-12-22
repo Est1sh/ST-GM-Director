@@ -5,12 +5,14 @@
  * other director plugins or private local installations.
  */
 
-export const APP_VERSION = '1.3.3';
+import { edition } from './edition.js';
+
+export const APP_VERSION = '1.4.0';
 export const STATE_SCHEMA_VERSION = 2;
-export const SETTINGS_KEY = 'st_gm_director_public';
-export const METADATA_KEY = 'st_gm_director_public';
-export const EXTENSION_PROMPT_KEY = 'st_gm_director_public';
-export const READER_MAIN_PROMPT_KEY = 'st_gm_director_public_reader';
+export const SETTINGS_KEY = edition.settingsKey;
+export const METADATA_KEY = SETTINGS_KEY;
+export const EXTENSION_PROMPT_KEY = SETTINGS_KEY;
+export const READER_MAIN_PROMPT_KEY = `${SETTINGS_KEY}_reader`;
 
 export const VERDICTS = Object.freeze({
     KEEP_EVOLVE: 'KEEP_EVOLVE',

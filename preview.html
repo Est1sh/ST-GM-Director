@@ -188,7 +188,7 @@
         <button type="button" class="st-gmdp-nav-btn" data-tab="presets">§ 提示词预设 <span class="st-gmdp-nav-tag">可改</span></button>
         <button type="button" class="st-gmdp-nav-btn" data-tab="settings">⚙ 接口与高级</button>
         <button type="button" class="st-gmdp-nav-btn" data-tab="spoiler">⛨ 后台剧透</button>
-        <div class="st-gmdp-rail-foot">v1.2.2 · MIT<br>Est1sh/ST-GM-Director<br>零改酒馆核心 · 自动更新</div>
+        <div class="st-gmdp-rail-foot">v1.4.0 · MIT<br>Est1sh/ST-GM-Director<br>零改酒馆核心 · 自动更新</div>
       </nav>
 
       <main class="st-gmdp-stage">
@@ -224,10 +224,10 @@
                 <span class="st-gmdp-badge is-ready" id="pv-status-badge">8/10 · 常规演进</span>
                 <span class="st-gmdp-pill" id="pv-note-pill">读者便签生效中</span>
               </div>
-              <div class="st-gmdp-check-row">
-                <label><input type="checkbox" id="pv-cfg-enabled" checked /> 启用注入</label>
-                <label><input type="checkbox" id="pv-cfg-autorun" checked /> 定稿自动推演</label>
-                <label><input type="checkbox" id="pv-cfg-arch-quick" checked /> 发包前单章细纲</label>
+              <div class="st-gmdp-toggle-grid" role="group" aria-label="推演开关">
+                <button type="button" class="st-gmdp-toggle" id="pv-cfg-enabled" role="switch" aria-label="启用注入" aria-checked="true"><i class="fa-solid fa-power-off"></i><span>启用注入</span><span class="st-gmdp-toggle-state"></span></button>
+                <button type="button" class="st-gmdp-toggle" id="pv-cfg-autorun" role="switch" aria-label="定稿自动推演" aria-checked="true"><i class="fa-solid fa-arrows-rotate"></i><span>定稿自动推演</span><span class="st-gmdp-toggle-state"></span></button>
+                <button type="button" class="st-gmdp-toggle" id="pv-cfg-arch-quick" role="switch" aria-label="发包前单章细纲" aria-checked="true"><i class="fa-solid fa-list-check"></i><span>发包前单章细纲</span><span class="st-gmdp-toggle-state"></span></button>
               </div>
             </div>
             <div class="st-gmdp-btn-row">
@@ -361,9 +361,7 @@
             </div>
             <div class="st-gmdp-lowweight-ribbon" id="pv-note-ribbon"><strong>低权重 · 仅作参考 · 作家可自由采纳或忽略</strong>：模型会把这里理解为连载评论区里读者的随口许愿、偏好或吐槽，只在自然契合因果与人设时吸纳。</div>
             <div class="st-gmdp-card-head">
-              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;">
-                <input type="checkbox" id="pv-note-enable" checked /> 启用本聊便签
-              </label>
+                <button type="button" class="st-gmdp-toggle" id="pv-note-enable" role="switch" aria-label="本聊便签" aria-checked="true"><i class="fa-solid fa-note-sticky"></i><span>本聊便签</span><span class="st-gmdp-toggle-state"></span></button>
               <div class="st-gmdp-btn-row">
                 <div class="st-gmdp-segmented">
                   <button type="button" class="st-gmdp-seg-btn is-active" data-weight="low">低权重 · 读者建议</button>
@@ -634,7 +632,7 @@
     <div class="st-gmdp-lowweight-ribbon" id="pv-sticky-ribbon">仅作评论区参考 · 作家自由采纳或忽略</div>
     <div class="st-gmdp-card-head">
       <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;cursor:pointer;">
-        <input type="checkbox" id="pv-sticky-enable" checked /> 启用
+        <button type="button" class="st-gmdp-toggle" id="pv-sticky-enable" role="switch" aria-label="本聊便签" aria-checked="true"><i class="fa-solid fa-note-sticky"></i><span>本聊便签</span><span class="st-gmdp-toggle-state"></span></button>
       </label>
       <div class="st-gmdp-segmented">
         <button type="button" class="st-gmdp-seg-btn is-active" data-sticky-scope="turn">本轮</button>
@@ -771,9 +769,11 @@ function renderHealth() {
 }
 
 function renderNotes() {
-  const en = document.getElementById('pv-note-enable').checked;
+  const noteToggle = document.getElementById('pv-note-enable');
+  const stickyToggle = document.getElementById('pv-sticky-enable');
+  const en = noteToggle.getAttribute('aria-checked') === 'true';
   const isHigh = state.weight === 'high';
-  document.getElementById('pv-sticky-enable').checked = en;
+  stickyToggle.setAttribute('aria-checked', String(en));
   const txt = document.getElementById('pv-note-text').value;
   if (document.activeElement !== document.getElementById('pv-sticky-text')) document.getElementById('pv-sticky-text').value = txt;
   document.getElementById('pv-sticky-count').textContent = txt.trim().length + ' 字';
@@ -1001,8 +1001,15 @@ document.getElementById('pv-toast-close').addEventListener('click', e => { e.sto
 document.getElementById('pv-toast-action').addEventListener('click', e => { e.stopPropagation(); toastActionFn?.(); });
 toastEl.addEventListener('click', () => openModal('overview'));
 
-document.getElementById('pv-note-enable').addEventListener('change', renderNotes);
-document.getElementById('pv-sticky-enable').addEventListener('change', e => { document.getElementById('pv-note-enable').checked = e.target.checked; renderNotes(); });
+document.getElementById('pv-note-enable').addEventListener('click', e => {
+  e.currentTarget.setAttribute('aria-checked', String(e.currentTarget.getAttribute('aria-checked') !== 'true'));
+  renderNotes();
+});
+document.getElementById('pv-sticky-enable').addEventListener('click', e => {
+  e.currentTarget.setAttribute('aria-checked', String(e.currentTarget.getAttribute('aria-checked') !== 'true'));
+  document.getElementById('pv-note-enable').setAttribute('aria-checked', e.currentTarget.getAttribute('aria-checked'));
+  renderNotes();
+});
 document.getElementById('pv-note-text').addEventListener('input', renderNotes);
 document.getElementById('pv-sticky-text').addEventListener('input', e => { document.getElementById('pv-note-text').value = e.target.value; renderNotes(); });
 document.getElementById('pv-note-clear').addEventListener('click', () => { document.getElementById('pv-note-text').value = ''; renderNotes(); });
@@ -1023,7 +1030,7 @@ const pvCopyDiag = () => {
     version: '1.2.2-preview',
     privacyNote: '不含任何 API Key、自定义请求头密钥、正文、导演笔记、细纲或读者留言原文。',
     preset: { id: p.id, stageAChars: assemble(p, 'stageA').length, stageBChars: assemble(p, 'stageB').length },
-    readerNote: { effectiveWeight: state.weight, effectiveScope: state.scope, effectiveEnabled: document.getElementById('pv-note-enable').checked },
+    readerNote: { effectiveWeight: state.weight, effectiveScope: state.scope, effectiveEnabled: document.getElementById('pv-note-enable').getAttribute('aria-checked') === 'true' },
     api: { hasApiKey: false, transport: 'proxy' },
     runtime: { latestScore: state.score }
   }, null, 2);
