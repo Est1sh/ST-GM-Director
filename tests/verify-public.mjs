@@ -99,7 +99,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.1.0');
+    assert.equal(manifest.version, '1.1.1');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -837,6 +837,29 @@ test('transport guards & runtime log & default medium effort', () => {
     assert.equal(redactLogSecret('Authorization: Bearer super_secret_9999').includes('super_secret_9999'), false);
     assert.ok(unwrapCurtainBlocks('<act_curtain index="1">a</act_curtain><act_curtain index="2">b</act_curtain>').includes('a\nb'));
     assert.equal(unwrapJsonShell('bad', null), 'bad');
+});
+
+// 9e. v1.1.1 dynamic Stage B blueprint scaling & narrativeMode (immersive vs autopilot)
+const { resolveEffectiveBlueprintRange, buildArchitectUserMessages: buildArchMsgsV111 } = await import('../src/architect-prompt.js');
+const { buildDirectorUserMessages: buildDirMsgsV111 } = await import('../src/director-prompt.js');
+test('v1.1.1 dynamic blueprint scaling & narrativeMode isolation', () => {
+    assert.deepEqual(resolveEffectiveBlueprintRange({ min: 1000, max: 2000 }, {}), { min: 300, max: 550, scaled: true });
+    assert.deepEqual(resolveEffectiveBlueprintRange({ min: 2000, max: 4000 }, {}), { min: 450, max: 800, scaled: true });
+    assert.deepEqual(resolveEffectiveBlueprintRange({ min: 6000, max: 8000 }, {}), { min: 800, max: 1350, scaled: true });
+    assert.deepEqual(
+        resolveEffectiveBlueprintRange({ min: 1000, max: 2000 }, { blueprintIdealMinChars: 500, blueprintIdealMaxChars: 900 }),
+        { min: 500, max: 900, scaled: false },
+    );
+    const immArch = buildArchMsgsV111({ targetWordRange: { min: 1000, max: 2000, label: '1000~2000 字', densityTier: 'compact' }, userImpulse: '推门' }, { settings: { narrativeMode: 'immersive' } });
+    assert.ok(immArch[1].content.includes('约 300~550 字'), 'Stage B prompt must scale down for compact prose');
+    assert.equal(immArch[1].content.includes('半托管连载'), false, 'immersive default must not leak autopilot instruction');
+    const autoArch = buildArchMsgsV111({ targetWordRange: { min: 1000, max: 2000, label: '1000~2000 字', densityTier: 'compact' }, userImpulse: '推门' }, { settings: { narrativeMode: 'autopilot' } });
+    assert.ok(autoArch[1].content.includes('半托管连载'), 'autopilot must inject Stage B steering block');
+    assert.equal(buildDirMsgsV111({ mode: 'auto' }, { settings: { narrativeMode: 'immersive' } })[1].content.includes('半托管连载'), false);
+    assert.ok(buildDirMsgsV111({ mode: 'auto' }, { settings: { narrativeMode: 'autopilot' } })[1].content.includes('半托管连载'));
+    const idxSrc = fs.readFileSync(path.join(ROOT, 'index.js'), 'utf8');
+    assert.ok(idxSrc.includes('id="st-gmdp-word-alert"') && idxSrc.includes('data-quick-words="1000,2000"'), 'overview must show word-range alert with quick pills');
+    assert.ok(idxSrc.includes('id="st-gmdp-ov-narrative-mode"') && idxSrc.includes('推荐玩法甜点区'), 'must include narrativeMode selector and sweet-spot guide');
 });
 
 // 10. Real index.js DOM-stub integration smoke test

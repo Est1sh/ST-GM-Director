@@ -131,6 +131,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     injectDepth: 1,
     injectRole: 'system', // system | user
     auditFeedbackMode: 'auto', // auto | always | never
+    narrativeMode: 'immersive', // immersive | autopilot
     presetSlotToken: '[[GM_DIRECTOR_SLOT]]',
     tailPrefillRegex: '',
 
@@ -1394,6 +1395,16 @@ function renderOverviewAndOrb() {
         if (s2) s2.classList.toggle('is-done', hasApi && lastApiTestOk);
         if (s3) s3.classList.toggle('is-done', Boolean(active));
     }
+
+    // Prominent word-range alert when Stage B blueprint is enabled without target word range / macro
+    const wordAlert = modalRootEl.querySelector('#st-gmdp-word-alert');
+    if (wordAlert) {
+        const hasWords = Number(cfg.targetMinWords) > 0 || Number(cfg.targetMaxWords) > 0 || Boolean(String(cfg.targetWordMacro || '').trim());
+        const showAlert = Boolean(cfg.chapterArchitectEnabled && !hasWords);
+        wordAlert.style.display = showAlert ? 'flex' : 'none';
+    }
+    const ovNarr = modalRootEl.querySelector('#st-gmdp-ov-narrative-mode');
+    if (ovNarr) ovNarr.value = cfg.narrativeMode === 'autopilot' ? 'autopilot' : 'immersive';
 }
 
 function renderReaderNoteViews() {
@@ -2095,6 +2106,15 @@ function mountFloatingModal() {
                                     <label><input type="checkbox" id="st-gmdp-arch-quick" ${cfg.chapterArchitectEnabled ? 'checked' : ''} /> 发包前单章细纲</label>
                                 </div>
                             </div>
+                            <div id="st-gmdp-word-alert" class="st-gmdp-warn-note" style="display:none;flex-direction:column;gap:8px;margin-top:8px;">
+                                <div><strong>提醒：你已开启「发包前单章细纲」，但还没填目标正文字数。</strong>建议立刻填入你预设里要求的正文区间（例如 <code>1000~2000</code>），细纲建议长度会自动跟着正文体量缩放，不会写出过重或过干的骨架。如果你靠主预设里的字数宏动态控制，也可以在「接口与高级 → 字数宏」里填写宏名。</div>
+                                <div class="st-gmdp-btn-row" style="gap:6px;">
+                                    <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-quick-words="1000,2000">1000~2000 字</button>
+                                    <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-quick-words="2000,4000">2000~4000 字</button>
+                                    <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-quick-words="4000,6000">4000~6000 字</button>
+                                    <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" data-quick-words="6000,8000">6000~8000 字</button>
+                                </div>
+                            </div>
                             <div id="st-gmdp-error-line" class="st-gmdp-error-line" style="display:none;"></div>
                             <details id="st-gmdp-failure-details" style="display:none;margin-top:6px;">
                                 <summary style="cursor:pointer;font-size:12px;color:var(--gmdp-ink-dim);">查看最近一次失败详情（仅存本地内存，不进存档或脱敏报告）</summary>
@@ -2142,6 +2162,13 @@ function mountFloatingModal() {
                                         <option value="in_prompt" ${cfg.injectPosition === 'in_prompt' ? 'selected' : ''}>主提示末尾</option>
                                         <option value="before_prompt" ${cfg.injectPosition === 'before_prompt' ? 'selected' : ''}>最前置</option>
                                         <option value="preset_slot" ${cfg.injectPosition === 'preset_slot' ? 'selected' : ''}>预设占位符</option>
+                                    </select>
+                                </div>
+                                <div class="st-gmdp-field st-gmdp-span-3">
+                                    <label>叙事主导权（按口味随时切，关回默认即恢复零干涉）</label>
+                                    <select id="st-gmdp-ov-narrative-mode">
+                                        <option value="immersive" ${(cfg.narrativeMode || 'immersive') === 'immersive' ? 'selected' : ''}>沉浸扮演（默认推荐）：绝不预设你的选择，你的 Input 视为角色念头/意图，世界随你改写</option>
+                                        <option value="autopilot" ${cfg.narrativeMode === 'autopilot' ? 'selected' : ''}>半托管连载（代理模式）：允许总编提前排好本卷阶段大纲，细纲优先按总纲推进，你的 Input 当微调方向</option>
                                     </select>
                                 </div>
                                 <div class="st-gmdp-field st-gmdp-span-3">
@@ -2205,6 +2232,28 @@ function mountFloatingModal() {
                         </div>
 
                         <div class="st-gmdp-card">
+                            <div class="st-gmdp-card-title"><i class="fa-solid fa-star"></i> 推荐玩法甜点区 · 上手必看 4 条</div>
+                            <div class="st-gmdp-guide-grid">
+                                <div class="st-gmdp-guide-item">
+                                    <h5><i class="fa-solid fa-ruler-horizontal" style="color:var(--gmdp-accent);"></i> 开了细纲，先填目标正文字数</h5>
+                                    <p>在「总览」填好你预设的正文区间（如 <code>1000~2000</code>），Stage B 细纲建议长度会自动跟着缩放：<code>≤2500</code> 字正文 → <code>300~550</code> 字轻骨架；<code>2500~4500</code> → <code>450~800</code>；<code>4500~7500</code> → <code>650~1100</code>；<code>&gt;7500</code> → <code>800~1350</code>（若在高级设置改过理想上下限则以你手填为准）。</p>
+                                </div>
+                                <div class="st-gmdp-guide-item">
+                                    <h5><i class="fa-solid fa-user-pen" style="color:var(--gmdp-accent);"></i> Input 甜点区：角色念头 vs 上帝视角</h5>
+                                    <p>本扩展默认按<strong>「扮演角色的内心念头 / 动作意图」</strong>设计——同时建议确认你的主预设也把 Input 当成未定稿意图，而不是已发生的上帝事实。想直接下“下一章必须写什么剧情”的<strong>上帝指令</strong>，请写进<strong>「读者便签 → 高权重（编辑指令）」</strong>，别混进聊天输入框和细纲打架。</p>
+                                </div>
+                                <div class="st-gmdp-guide-item">
+                                    <h5><i class="fa-solid fa-heart-pulse" style="color:var(--gmdp-accent);"></i> 怎么判断总编大纲是不是“写拐了”？</h5>
+                                    <p><strong>别盲追固定字数，看 6 栏是否实心</strong>：复杂长篇配高配模型常见 <code>3,000~7,000</code> 字；短篇/轻小说 <code>1,500~3,500</code> 字高密度无废话也完全正常。真正该换模型或调大 <code>maxTokens</code> 的信号是：<strong>总字数跌破 <code>800~1,200</code> 字、满篇“待定/继续深锁”空壳，或日志报 <code>finish_reason=length</code> 截断</strong>。</p>
+                                </div>
+                                <div class="st-gmdp-guide-item">
+                                    <h5><i class="fa-solid fa-compass-drafting" style="color:var(--gmdp-accent);"></i> 沉浸扮演 vs 半托管连载（代理模式）</h5>
+                                    <p>在总览「叙事主导权」可一键切换：<strong>沉浸扮演（默认）</strong>只锁外部世界，绝不预设你的选择；<strong>半托管连载</strong>允许总编把本卷阶段总纲与后续 2~4 章路线提前排好，细纲优先按总纲推进，你的 Input 当执行微调（仍可在明显改道时动态修订）。</p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="st-gmdp-card">
                             <div class="st-gmdp-card-title"><i class="fa-solid fa-diagram-project"></i> 一轮对话里，导演是怎么干活的？</div>
                             <div class="st-gmdp-flow-strip">
                                 <div class="st-gmdp-flow-node">
@@ -2238,8 +2287,8 @@ function mountFloatingModal() {
                                     <p><strong>低权重（读者建议）</strong>：像评论区随口许愿，模型觉得自然才采纳。<strong>高权重（编辑指令）</strong>：明确要求接下来的剧情往这个方向偏，模型必须优先落实（仍会顾及硬事实与自然因果）。<strong>「本轮」</strong>发完自动关，<strong>「持续」</strong>一直生效。</p>
                                 </div>
                                 <div class="st-gmdp-guide-item">
-                                    <h5><i class="fa-solid fa-scroll" style="color:var(--gmdp-accent);"></i> 4 套风味预设 + 模块化编辑器</h5>
-                                    <p>开箱自带：<strong>完整剧作版</strong>（全量无损 80/20 长篇核心）、<strong>轻量通用版</strong>（省 Token/短篇）、<strong>日常微甜慢热</strong>（恋爱/群像治愈）、<strong>暗黑写实高压</strong>（权谋/悬疑/代价）。每段指令都可开关、排序、改写、导入导出；大改标签后记得去「接口与高级」勾选<strong>宽松解析模式</strong>。</p>
+                                    <h5><i class="fa-solid fa-scroll" style="color:var(--gmdp-accent);"></i> 3 套完整风味预设 + 模块化编辑器</h5>
+                                    <p>开箱自带 3 套完整骨架预设：<strong>商业连载均衡版</strong>（起伏驱动 + 动态看点定焦）、<strong>轻小说日常慢热版</strong>（关系羁绊 / 化学反应）、<strong>暗黑写实高压版</strong>（权谋 / 悬疑 / 代价）。每段指令都可开关、排序、改写、导入导出；大改标签后记得去「接口与高级」勾选<strong>宽松解析模式</strong>。</p>
                                 </div>
                                 <div class="st-gmdp-guide-item">
                                     <h5><i class="fa-solid fa-circle-dot" style="color:var(--gmdp-accent);"></i> 悬浮球快捷操作</h5>
@@ -2260,7 +2309,7 @@ function mountFloatingModal() {
                                 </details>
                                 <details>
                                     <summary>各家中转站 / Claude / DeepSeek / Ollama 推荐怎么填参数？</summary>
-                                    <p>Base URL 一般填到 <code>/v1</code>（如 <code>https://api.example.com/v1</code>）；<strong>reasoning_effort 保持 <code>off</code></strong>（仅在明确知道接口支持该参数时才改）；注入位置保持推荐的 <strong><code>in_chat</code> depth=1</strong>，既不改你的主预设也不破坏缓存。</p>
+                                    <p>Base URL 一般填到 <code>/v1</code>（如 <code>https://api.example.com/v1</code>）；<strong>reasoning_effort 默认 <code>medium</code></strong>（若旧中转站报错不支持该参数，再切回 <code>off</code>）；注入位置保持推荐的 <strong><code>in_chat</code> depth=1</strong>，既不改你的主预设也不破坏缓存。</p>
                                 </details>
                                 <details>
                                     <summary>我自己改了提示词，结果总报校验失败 / 重试怎么办？</summary>
@@ -2807,7 +2856,20 @@ function mountFloatingModal() {
         for (const id of ['#st-gmdp-max-words', '#st-gmdp-ov-max-words']) { const el = bd.querySelector(id); if (el) el.value = s.targetMaxWords; }
         for (const id of ['#st-gmdp-turns', '#st-gmdp-ov-turns']) { const el = bd.querySelector(id); if (el) el.value = s.historyTurns; }
         for (const id of ['#st-gmdp-pos', '#st-gmdp-ov-pos']) { const el = bd.querySelector(id); if (el) el.value = s.injectPosition; }
+        renderOverviewAndOrb();
     };
+    bd.querySelectorAll('[data-quick-words]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const [lo, hi] = String(btn.dataset.quickWords || '').split(',').map(Number);
+            if (!Number.isFinite(lo) || !Number.isFinite(hi)) return;
+            const s = getSettings();
+            s.targetMinWords = lo;
+            s.targetMaxWords = hi;
+            saveSettings();
+            syncQuickWords();
+            showTopToast('ready', `已设置目标正文 ${lo}~${hi} 字`, '细纲建议字数将自动按此体量缩放', { autoHideMs: 2800 });
+        });
+    });
 
     bd.addEventListener('click', e => { if (e.target === bd) closeModal(); });
     bd.querySelector('#st-gmdp-ov-sticky')?.addEventListener('click', () => toggleStickyNote());
@@ -2837,6 +2899,7 @@ function mountFloatingModal() {
     bindVal('#st-gmdp-ov-max-words', 'targetMaxWords', v => Math.floor(parseFinite(v, 0, 0, 100000)), syncQuickWords);
     bindVal('#st-gmdp-ov-turns', 'historyTurns', v => Math.floor(parseFinite(v, 10, 1, 50)), syncQuickWords);
     bindVal('#st-gmdp-ov-pos', 'injectPosition', String, () => { syncQuickWords(); applyExtensionPrompt(null); });
+    bindVal('#st-gmdp-ov-narrative-mode', 'narrativeMode', v => (v === 'autopilot' ? 'autopilot' : 'immersive'));
     bindVal('#st-gmdp-ov-audit-mode', 'auditFeedbackMode', v => (v === 'always' || v === 'never' ? v : 'auto'), () => applyExtensionPrompt(null));
     bd.querySelector('#st-gmdp-ov-preset')?.addEventListener('change', e => {
         const s = getSettings(); s.activePresetId = e.target.value; selectedModuleId = ''; saveSettings(); renderPresetsPane();
@@ -3013,7 +3076,7 @@ function mountFloatingModal() {
     bindVal('#st-gmdp-ooc-var', 'oocVariableName', v => String(v || '').trim());
     bindVal('#st-gmdp-min-words', 'targetMinWords', v => Math.max(0, Math.floor(Number(v) || 0)));
     bindVal('#st-gmdp-max-words', 'targetMaxWords', v => Math.max(0, Math.floor(Number(v) || 0)));
-    bindVal('#st-gmdp-word-macro', 'targetWordMacro', v => String(v || '').trim());
+    bindVal('#st-gmdp-word-macro', 'targetWordMacro', v => String(v || '').trim(), () => renderOverviewAndOrb());
     bindVal('#st-gmdp-prose-tag', 'proseTag', v => String(v || '').trim());
     bindVal('#st-gmdp-think-tags', 'thinkingTags', v => String(v || '').trim());
     bindVal('#st-gmdp-skip-tags', 'skipBlockTags', v => String(v || '').trim());
@@ -3320,6 +3383,8 @@ function mountFloatingModal() {
                     s.promptPresets = v.filter(p => p && typeof p === 'object' && typeof p.id === 'string' && p.id.trim() && Array.isArray(p.stageA) && Array.isArray(p.stageB));
                 } else if (k === 'transportGuards' && v && typeof v === 'object') {
                     s.transportGuards = normalizeTransportGuards(v);
+                } else if (k === 'narrativeMode') {
+                    s.narrativeMode = v === 'autopilot' ? 'autopilot' : 'immersive';
                 } else if (k === 'temperature') {
                     s.temperature = parseFinite(v, DEFAULT_SETTINGS.temperature, 0, 2);
                 } else if (k === 'maxTokens') {

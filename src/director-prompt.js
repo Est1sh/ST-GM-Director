@@ -94,6 +94,11 @@ export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, p
     if (contextBundle.readerFeedbackXml) {
         sections.push(contextBundle.readerFeedbackXml);
     }
+    if (settings.narrativeMode === 'autopilot') {
+        sections.push(
+            '=== 叙事主导权：半托管连载（代理模式） ===\n用户已主动开启半托管连载模式：请把 [1.] 写实为可连续执行的本卷阶段总纲与后续 2~4 章推进路线图（涵盖节点目标、冲突阶梯与阶段兑现，允许为剧情预先规划推荐主线走向，但仍须保留合理因果与代价，严禁零铺垫机械平推或强行吃书）；后续若用户本轮输入明显改道，再顺势滚动修订总纲。',
+        );
+    }
 
     return [
         { role: 'system', content: systemPrompt },

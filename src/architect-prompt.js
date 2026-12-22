@@ -18,12 +18,28 @@ export const ARCHITECT_SECTION_MARKERS = Object.freeze([
     { key: 'ending', label: '章末落点', re: /\[章末落点\]/ },
 ]);
 
+export function resolveEffectiveBlueprintRange(targetWordRange = null, settings = {}) {
+    const rawMin = Number(settings.blueprintIdealMinChars) || 400;
+    const rawMax = Number(settings.blueprintIdealMaxChars) || 1400;
+    const isDefault = rawMin === 400 && rawMax === 1400;
+    const refMax = Number(targetWordRange?.max) || Number(targetWordRange?.min) || 0;
+    if (isDefault && refMax > 0) {
+        if (refMax <= 2500) return { min: 300, max: 550, scaled: true };
+        if (refMax <= 4500) return { min: 450, max: 800, scaled: true };
+        if (refMax <= 7500) return { min: 650, max: 1100, scaled: true };
+        return { min: 800, max: 1350, scaled: true };
+    }
+    return { min: rawMin, max: rawMax, scaled: false };
+}
+
 export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, preset = null } = {}) {
     const activePreset = preset || getActivePromptPreset(settings);
     const systemPrompt = assemblePresetSystemPrompt(activePreset, 'stageB');
 
-    const minBp = Number(settings.blueprintIdealMinChars) || 400;
-    const maxBp = Number(settings.blueprintIdealMaxChars) || 1400;
+    const bpRange = resolveEffectiveBlueprintRange(contextBundle.targetWordRange, settings);
+    const minBp = bpRange.min;
+    const maxBp = bpRange.max;
+    const isAutopilot = settings.narrativeMode === 'autopilot';
 
     const sections = [
         `【任务模式：单章细纲精排 STAGE B】请仅针对接下来这一单章，输出约 ${minBp}~${maxBp} 字紧凑纯骨架 <chapter_blueprint>...</chapter_blueprint>（不给过往章节打分、不重写全卷大纲、不透传后台底牌）。`,
@@ -88,8 +104,16 @@ export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, 
         sections.push(contextBundle.readerFeedbackXml);
     }
 
+    if (isAutopilot) {
+        sections.push(
+            '=== 叙事主导权：半托管连载（代理模式） ===\n用户已主动开启半托管连载模式：请优先承接并扎实推进宏观 <gm_director> 已规划好的本卷阶段总纲节点，把下方用户输入当作执行细节或微调意见；仅在用户明确提出重大改向时才调整原路线，同时严守既有硬事实与 [1.] 零剧透防火墙。',
+        );
+    }
+
     const impulse = String(contextBundle.userImpulse || '').trim();
-    sections.push(`=== 本轮用户最新输入（必须诚实承接） ===\n${impulse || '（空）'}`);
+    sections.push(isAutopilot
+        ? `=== 本轮用户最新输入（执行微调/补充方向） ===\n${impulse || '（空）'}`
+        : `=== 本轮用户最新输入（必须诚实承接） ===\n${impulse || '（空）'}`);
 
     return [
         { role: 'system', content: systemPrompt },

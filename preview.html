@@ -188,7 +188,7 @@
         <button type="button" class="st-gmdp-nav-btn" data-tab="presets">§ 提示词预设 <span class="st-gmdp-nav-tag">可改</span></button>
         <button type="button" class="st-gmdp-nav-btn" data-tab="settings">⚙ 接口与高级</button>
         <button type="button" class="st-gmdp-nav-btn" data-tab="spoiler">⛨ 后台剧透</button>
-        <div class="st-gmdp-rail-foot">v1.1.0 · MIT<br>Est1sh/ST-GM-Director<br>零改酒馆核心 · 自动更新</div>
+        <div class="st-gmdp-rail-foot">v1.1.1 · MIT<br>Est1sh/ST-GM-Director<br>零改酒馆核心 · 自动更新</div>
       </nav>
 
       <main class="st-gmdp-stage">
@@ -248,11 +248,12 @@
             </div>
             <div class="st-gmdp-hint">高频参数放在这里随手调：目标字数填 0 代表动态适配；不懂「注入位置」保持默认「聊天内 IN_CHAT」最稳妥。</div>
             <div class="st-gmdp-field-grid-3">
-              <div class="st-gmdp-field"><label>目标单章最小字数（0=动态）</label><input type="number" value="0" step="100" /></div>
-              <div class="st-gmdp-field"><label>目标单章最大字数（0=动态）</label><input type="number" value="0" step="100" /></div>
+              <div class="st-gmdp-field"><label>目标单章最小字数（0=动态）</label><input type="number" id="pv-ov-min-words" value="0" step="100" /></div>
+              <div class="st-gmdp-field"><label>目标单章最大字数（0=动态）</label><input type="number" id="pv-ov-max-words" value="0" step="100" /></div>
               <div class="st-gmdp-field"><label>读取历史楼层数（1~50）</label><input type="number" value="10" min="1" max="50" /></div>
-              <div class="st-gmdp-field st-gmdp-span-2"><label>当前生效提示词预设</label><select id="pv-ov-preset"><option value="full_serialized">完整剧作版（默认 · 80/20 连载核心 · 全量无损）</option><option value="lite_universal">轻量通用版（省 Token / 短篇 / 任意题材）</option><option value="slice_of_life_sweet">日常微甜慢热（恋爱 / 治愈 / 群像化学反应）</option><option value="dark_realism">暗黑写实高压（权谋 / 悬疑 / 生存博弈）</option></select></div>
+              <div class="st-gmdp-field st-gmdp-span-2"><label>当前生效提示词预设</label><select id="pv-ov-preset"><option value="full_serialized">商业连载均衡版（默认 · 起伏驱动 + 动态看点定焦）</option><option value="slice_of_life_sweet">轻小说日常慢热版（关系羁绊 / 化学反应 / 渐进危机）</option><option value="dark_realism">暗黑写实高压版（权谋 / 悬疑 / 生存博弈）</option></select></div>
               <div class="st-gmdp-field"><label>注入位置</label><select><option>聊天内 IN_CHAT</option><option>主提示末尾</option><option>最前置</option><option>预设占位符</option></select></div>
+              <div class="st-gmdp-field st-gmdp-span-3"><label>叙事主导权（按口味随时切）</label><select id="pv-ov-narrative-mode"><option value="immersive" selected>沉浸扮演（默认推荐）：绝不预设你的选择，你的 Input 视为角色念头/意图</option><option value="autopilot">半托管连载（代理模式）：允许总编提前排好本卷阶段大纲，细纲优先按总纲推进</option></select></div>
               <div class="st-gmdp-field st-gmdp-span-3"><label>上轮长评（&lt;director_audit&gt;）注入策略（含主模型与 Stage B，0 剧透后台底牌）</label><select id="pv-ov-audit-mode"><option value="auto" selected>自动红警（默认推荐）：仅 ≤5 分/高风险/连低时发送第 1~3 条诊断</option><option value="always">每轮始终发送：完整第 1~5 条评价（低分发红警，高分发中性摘要）</option><option value="never">从不发送：省 Token，仅注入 &lt;gm_director&gt;</option></select></div>
             </div>
           </div>
@@ -284,6 +285,15 @@
                 <tr><td><strong>你的掌控权</strong></td><td>想改导演理念只能硬改代码，或被写死单一口味。</td><td class="st-gmdp-compare-win">内置 4 套风味预设 + 全模块自由编辑导入导出 + 双权重「读者便签 / 编辑指令」。</td></tr>
               </tbody>
             </table>
+          </div>
+          <div class="st-gmdp-card">
+            <div class="st-gmdp-card-title">★ 推荐玩法甜点区 · 上手必看 4 条</div>
+            <div class="st-gmdp-guide-grid">
+              <div class="st-gmdp-guide-item"><h5>开了细纲，先填目标正文字数</h5><p>填好预设正文区间（如 <code>1000~2000</code>），Stage B 细纲建议长度会自动跟着缩放：<code>≤2500</code> → <code>300~550</code> 字；<code>2500~4500</code> → <code>450~800</code>；<code>4500~7500</code> → <code>650~1100</code>；<code>&gt;7500</code> → <code>800~1350</code>。</p></div>
+              <div class="st-gmdp-guide-item"><h5>Input 甜点区：角色念头 vs 上帝视角</h5><p>默认按<strong>角色念头/动作意图</strong>设计；想直接下“下一章必须写什么剧情”的上帝指令，请写进<strong>高权重「编辑指令」便签</strong>，别混在聊天输入框和细纲打架。</p></div>
+              <div class="st-gmdp-guide-item"><h5>怎么判断总编大纲是不是“写拐了”</h5><p><strong>看 6 栏是否实心而非盲追字数</strong>：复杂长篇高配常见 <code>3,000~7,000</code> 字；短篇/轻小说 <code>1,500~3,500</code> 字无废话也健康。低于 <code>800~1,200</code> 字、满篇空壳或 <code>length</code> 截断才该换模型或调大 <code>maxTokens</code>。</p></div>
+              <div class="st-gmdp-guide-item"><h5>沉浸扮演 vs 半托管连载</h5><p>总览可一键切换：<strong>沉浸扮演（默认）</strong>绝不预设你的选择；<strong>半托管连载</strong>允许提前排好本卷阶段大纲，细纲按总纲推进，你的 Input 当微调方向。</p></div>
+            </div>
           </div>
           <div class="st-gmdp-card">
             <div class="st-gmdp-card-title">一轮对话里，导演是怎么干活的？</div>
@@ -1010,7 +1020,7 @@ const pvCopyDiag = () => {
   const p = activePreset();
   const report = JSON.stringify({
     format: 'st-gm-director-diagnostics',
-    version: '1.1.0-preview',
+    version: '1.1.1-preview',
     privacyNote: '不含任何 API Key、自定义请求头密钥、正文、导演笔记、细纲或读者留言原文。',
     preset: { id: p.id, stageAChars: assemble(p, 'stageA').length, stageBChars: assemble(p, 'stageB').length },
     readerNote: { effectiveWeight: state.weight, effectiveScope: state.scope, effectiveEnabled: document.getElementById('pv-note-enable').checked },
