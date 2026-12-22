@@ -184,7 +184,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     promptPresets: [],
     activePresetId: 'full_serialized',
 
-    // Optional transport guards ported from 双马尾 v5.6.3 (all default OFF)
+    // Optional transport compatibility guards (all default OFF)
     transportGuards: { ...DEFAULT_TRANSPORT_GUARDS },
 });
 
@@ -1892,9 +1892,9 @@ function renderLogWindow() {
             escapeHtml(e.event),
             e.model ? escapeHtml(e.model) : '',
             e.latencyMs !== null ? `${(e.latencyMs / 1000).toFixed(1)}s` : '',
-            e.finishReason ? `finish=${escapeHtml(e.finishReason)}` : '',
-            e.rawChars !== null ? `out=${e.rawChars}c` : '',
-            e.reasoningChars !== null ? `think=${e.reasoningChars}c` : '',
+            e.finishReason ? `结束原因=${escapeHtml(e.finishReason)}` : '',
+            e.rawChars !== null ? `输出=${e.rawChars}字` : '',
+            e.reasoningChars !== null ? `思考=${e.reasoningChars}字` : '',
         ].filter(Boolean).join(' · ');
         const tagHtml = e.transportTags?.length
             ? `<div class="st-gmdp-log-tags">${e.transportTags.map(t => `<span class="st-gmdp-pill">${escapeHtml(t)}</span>`).join('')}</div>`
@@ -1903,7 +1903,7 @@ function renderLogWindow() {
             ? `<div class="st-gmdp-log-issues">${e.issues.map((it, i) => `${i + 1}. ${escapeHtml(it)}`).join('<br>')}</div>`
             : '';
         const rawHtml = e.rawPreview
-            ? `<details class="st-gmdp-log-raw"><summary>展开原始响应预览（最多 2400 字，仅本地排查）</summary><pre>${escapeHtml(e.rawPreview)}</pre></details>`
+            ? `<details class="st-gmdp-log-raw"><summary>查看原始返回片段（rawPreview，最多 2400 字，仅本地排查）</summary><pre>${escapeHtml(e.rawPreview)}</pre></details>`
             : '';
         return `<div class="st-gmdp-log-item is-${escapeHtml(e.level)}">
             <div class="st-gmdp-log-head"><span class="st-gmdp-log-lvl">${escapeHtml(e.level.toUpperCase())}</span><span class="st-gmdp-log-time">${metaParts}</span></div>
@@ -2028,7 +2028,7 @@ function mountFloatingModal() {
                     <div class="st-gmdp-brand-mark"><i class="fa-solid fa-feather-pointed"></i></div>
                     <div style="min-width:0;">
                         <h3 class="st-gmdp-brand-title">剧作导演引擎 · ST-GM-Director</h3>
-                        <div class="st-gmdp-brand-sub">面向厌倦机械跑团、追求连载小说级追更体验的外置双阶导演与低权重读者留言板</div>
+                        <div class="st-gmdp-brand-sub">外置双阶剧情导演 · 单章细纲 · 读者便签 · 运行日志</div>
                     </div>
                 </div>
                 <div class="st-gmdp-top-actions">
@@ -2063,7 +2063,7 @@ function mountFloatingModal() {
                             <div class="st-gmdp-step-grid">
                                 <div class="st-gmdp-step-card" data-onb-step="1">
                                     <span class="st-gmdp-step-num">① 填写 API 与模型</span>
-                                    <span class="st-gmdp-step-desc">任意 OpenAI 兼容接口都可以，默认 reasoning_effort = medium（不支持时切 off）。</span>
+                                    <span class="st-gmdp-step-desc">任意 OpenAI 兼容接口都可以，默认思考强度为 中（medium）；旧中转不支持时切 关闭（off）。</span>
                                     <button type="button" class="st-gmdp-btn st-gmdp-btn-sm st-gmdp-btn-primary" id="st-gmdp-onb-step1">去填写接口</button>
                                 </div>
                                 <div class="st-gmdp-step-card" data-onb-step="2">
@@ -2171,7 +2171,7 @@ function mountFloatingModal() {
                                 <thead>
                                     <tr>
                                         <th style="width:20%;">体验维度</th>
-                                        <th style="width:38%;">普通聊天 / 机械跑团</th>
+                                        <th style="width:38%;">普通聊天模式</th>
                                         <th style="width:42%;">ST-GM-Director 双阶剧作导演</th>
                                     </tr>
                                 </thead>
@@ -2450,17 +2450,17 @@ function mountFloatingModal() {
                                 <div class="st-gmdp-field">
                                     <label>请求通道</label>
                                     <select id="st-gmdp-transport">
-                                        <option value="proxy" ${prof.transport !== 'direct' ? 'selected' : ''}>酒馆后端代理（推荐，零跨域）</option>
-                                        <option value="direct" ${prof.transport === 'direct' ? 'selected' : ''}>浏览器直连（自建/特殊代理）</option>
+                                        <option value="proxy" ${prof.transport !== 'direct' ? 'selected' : ''}>酒馆后端代理（proxy，推荐）</option>
+                                        <option value="direct" ${prof.transport === 'direct' ? 'selected' : ''}>浏览器直连（direct）</option>
                                     </select>
                                 </div>
                                 <div class="st-gmdp-field">
-                                    <label>reasoning_effort（默认 medium，不支持请选 off）</label>
+                                    <label>思考强度（reasoning_effort）</label>
                                     <select id="st-gmdp-effort">
-                                        <option value="off" ${prof.reasoningEffort === 'off' ? 'selected' : ''}>off（旧中转兼容）</option>
-                                        <option value="low" ${prof.reasoningEffort === 'low' ? 'selected' : ''}>low</option>
-                                        <option value="medium" ${prof.reasoningEffort === 'medium' ? 'selected' : ''}>medium（推荐默认）</option>
-                                        <option value="high" ${prof.reasoningEffort === 'high' ? 'selected' : ''}>high</option>
+                                        <option value="off" ${prof.reasoningEffort === 'off' ? 'selected' : ''}>关闭（off，旧中转兼容）</option>
+                                        <option value="low" ${prof.reasoningEffort === 'low' ? 'selected' : ''}>低（low）</option>
+                                        <option value="medium" ${prof.reasoningEffort === 'medium' ? 'selected' : ''}>中（medium，推荐）</option>
+                                        <option value="high" ${prof.reasoningEffort === 'high' ? 'selected' : ''}>高（high）</option>
                                     </select>
                                 </div>
                                 <div class="st-gmdp-field">
@@ -2468,7 +2468,7 @@ function mountFloatingModal() {
                                     <input type="number" id="st-gmdp-retry" min="0" max="5" value="${cfg.autoRetryCount}" />
                                 </div>
                                 <div class="st-gmdp-field">
-                                    <label>温度 / 最大输出 Token / 超时(秒)</label>
+                                    <label>温度（temperature）/ 最大输出（max_tokens）/ 超时(秒)</label>
                                     <div class="st-gmdp-triple-grid">
                                         <input type="number" id="st-gmdp-temp" min="0" max="2" step="0.05" value="${cfg.temperature}" title="temperature" />
                                         <input type="number" id="st-gmdp-maxtok" min="512" max="128000" step="512" value="${cfg.maxTokens}" title="max_tokens" />
@@ -2539,21 +2539,21 @@ function mountFloatingModal() {
                                     <div class="st-gmdp-field">
                                         <label>注入位置</label>
                                         <select id="st-gmdp-pos">
-                                            <option value="in_chat" ${cfg.injectPosition === 'in_chat' ? 'selected' : ''}>聊天内 IN_CHAT（推荐）</option>
-                                            <option value="in_prompt" ${cfg.injectPosition === 'in_prompt' ? 'selected' : ''}>主提示末尾 IN_PROMPT</option>
-                                            <option value="before_prompt" ${cfg.injectPosition === 'before_prompt' ? 'selected' : ''}>最前置 BEFORE_PROMPT</option>
-                                            <option value="preset_slot" ${cfg.injectPosition === 'preset_slot' ? 'selected' : ''}>预设占位符（高级）</option>
+                                            <option value="in_chat" ${cfg.injectPosition === 'in_chat' ? 'selected' : ''}>聊天内插入（in_chat，推荐）</option>
+                                            <option value="in_prompt" ${cfg.injectPosition === 'in_prompt' ? 'selected' : ''}>主提示末尾（in_prompt）</option>
+                                            <option value="before_prompt" ${cfg.injectPosition === 'before_prompt' ? 'selected' : ''}>最前面（before_prompt）</option>
+                                            <option value="preset_slot" ${cfg.injectPosition === 'preset_slot' ? 'selected' : ''}>预设占位符（preset_slot）</option>
                                         </select>
                                     </div>
                                     <div class="st-gmdp-field">
-                                        <label>IN_CHAT 深度（1=最新输入前）</label>
+                                        <label>插入深度（1=最新输入前）</label>
                                         <input type="number" id="st-gmdp-depth" min="0" max="20" value="${cfg.injectDepth}" />
                                     </div>
                                     <div class="st-gmdp-field">
                                         <label>注入角色</label>
                                         <select id="st-gmdp-role">
-                                            <option value="system" ${cfg.injectRole !== 'user' ? 'selected' : ''}>system（推荐）</option>
-                                            <option value="user" ${cfg.injectRole === 'user' ? 'selected' : ''}>user（兼容部分反代）</option>
+                                            <option value="system" ${cfg.injectRole !== 'user' ? 'selected' : ''}>系统（system，推荐）</option>
+                                            <option value="user" ${cfg.injectRole === 'user' ? 'selected' : ''}>用户（user，兼容反代）</option>
                                         </select>
                                     </div>
                                     <div class="st-gmdp-field">
@@ -2586,11 +2586,11 @@ function mountFloatingModal() {
                                     <div class="st-gmdp-field">
                                         <label>细纲思考强度（reasoning_effort）</label>
                                         <select id="st-gmdp-arch-effort">
-                                            <option value="inherit" ${(cfg.architectReasoningEffort || 'inherit') === 'inherit' ? 'selected' : ''}>继承主配置</option>
-                                            <option value="off" ${cfg.architectReasoningEffort === 'off' ? 'selected' : ''}>off（关闭/最快）</option>
-                                            <option value="low" ${cfg.architectReasoningEffort === 'low' ? 'selected' : ''}>low</option>
-                                            <option value="medium" ${cfg.architectReasoningEffort === 'medium' ? 'selected' : ''}>medium</option>
-                                            <option value="high" ${cfg.architectReasoningEffort === 'high' ? 'selected' : ''}>high</option>
+                                            <option value="inherit" ${(cfg.architectReasoningEffort || 'inherit') === 'inherit' ? 'selected' : ''}>跟随主配置（inherit）</option>
+                                            <option value="off" ${cfg.architectReasoningEffort === 'off' ? 'selected' : ''}>关闭（off）</option>
+                                            <option value="low" ${cfg.architectReasoningEffort === 'low' ? 'selected' : ''}>低（low）</option>
+                                            <option value="medium" ${cfg.architectReasoningEffort === 'medium' ? 'selected' : ''}>中（medium）</option>
+                                            <option value="high" ${cfg.architectReasoningEffort === 'high' ? 'selected' : ''}>高（high）</option>
                                         </select>
                                     </div>
                                     <div class="st-gmdp-field">
@@ -2687,61 +2687,61 @@ function mountFloatingModal() {
                                 </div>
                                 <div class="st-gmdp-divider"></div>
                                 <details id="st-gmdp-transport-details">
-                                    <summary style="cursor:pointer;font-weight:600;font-size:12.5px;padding:2px 0;">传输防护与兼容（双马尾 v5.6.3 原味机制 · 默认全关）</summary>
+                                    <summary style="cursor:pointer;font-weight:600;font-size:12.5px;padding:2px 0;">破限 · 防路由 · 防截断（默认全关）</summary>
                                     <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px;">
-                                        <div class="st-gmdp-warn-note">仅作用于本插件自己的 Stage A / Stage B 外置请求，绝不修改任何磁盘预设、世界书或酒馆主聊天请求。默认全关（字节零改动）；开启后若遇旧中转报 HTTP 400 请逐项关闭。</div>
+                                        <div class="st-gmdp-warn-note">只影响导演自己的后台请求，不改预设、世界书和主聊天。遇到拒答、空回或写一半断掉再开；若中转报 400 请关掉对应项。</div>
                                         <div class="st-gmdp-check-row">
-                                            <label><input type="checkbox" id="st-gmdp-tg-jb" ${cfg.transportGuards?.jbEnabled ? 'checked' : ''} /> 1. 破限锚点与冲突头清洗</label>
-                                            <label><input type="checkbox" id="st-gmdp-tg-jb-cp" ${cfg.transportGuards?.jbInjectCheckpoint !== false ? 'checked' : ''} /> 附带结构化推演锚点</label>
-                                            <label><input type="checkbox" id="st-gmdp-tg-route-clean" ${cfg.transportGuards?.antiRouteClean ? 'checked' : ''} /> 3a. 防路由文本清洗</label>
-                                            <label><input type="checkbox" id="st-gmdp-tg-route-tool" ${cfg.transportGuards?.streamToolAntiRoute ? 'checked' : ''} /> 3b. 流式防路由工具回合</label>
+                                            <label><input type="checkbox" id="st-gmdp-tg-jb" ${cfg.transportGuards?.jbEnabled ? 'checked' : ''} /> 破限（清冲突思考头，减轻拒答）</label>
+                                            <label><input type="checkbox" id="st-gmdp-tg-jb-cp" ${cfg.transportGuards?.jbInjectCheckpoint !== false ? 'checked' : ''} /> 发包前加思考锚点（配合破限减少跑偏）</label>
+                                            <label><input type="checkbox" id="st-gmdp-tg-route-clean" ${cfg.transportGuards?.antiRouteClean ? 'checked' : ''} /> 防路由清洗（去隐形字符与追踪标记）</label>
+                                            <label><input type="checkbox" id="st-gmdp-tg-route-tool" ${cfg.transportGuards?.streamToolAntiRoute ? 'checked' : ''} /> 流式防路由（假装读工具发包）</label>
                                         </div>
                                         <div class="st-gmdp-field-grid-3">
                                             <div class="st-gmdp-field">
-                                                <label>2. 动态区输入转义</label>
+                                                <label>内容转义（防敏感词误拦）</label>
                                                 <select id="st-gmdp-tg-esc-mode">
-                                                    <option value="off" ${(cfg.transportGuards?.escapeMode || 'off') === 'off' ? 'selected' : ''}>off（关闭）</option>
-                                                    <option value="b64" ${cfg.transportGuards?.escapeMode === 'b64' ? 'selected' : ''}>B64 短分句（推荐）</option>
-                                                    <option value="unicode" ${cfg.transportGuards?.escapeMode === 'unicode' ? 'selected' : ''}>Unicode 码点转义</option>
+                                                    <option value="off" ${(cfg.transportGuards?.escapeMode || 'off') === 'off' ? 'selected' : ''}>关闭（off）</option>
+                                                    <option value="b64" ${cfg.transportGuards?.escapeMode === 'b64' ? 'selected' : ''}>Base64 编码（b64，推荐）</option>
+                                                    <option value="unicode" ${cfg.transportGuards?.escapeMode === 'unicode' ? 'selected' : ''}>Unicode 编码（unicode）</option>
                                                 </select>
                                             </div>
                                             <div class="st-gmdp-field">
-                                                <label>转义强度</label>
+                                                <label>转义范围</label>
                                                 <select id="st-gmdp-tg-esc-str">
-                                                    <option value="medium" ${(cfg.transportGuards?.escapeStrength || 'medium') === 'medium' ? 'selected' : ''}>medium（敏感词句）</option>
-                                                    <option value="high" ${cfg.transportGuards?.escapeStrength === 'high' ? 'selected' : ''}>high（全动态句）</option>
-                                                    <option value="extreme" ${cfg.transportGuards?.escapeStrength === 'extreme' ? 'selected' : ''}>extreme（超短切块）</option>
+                                                    <option value="medium" ${(cfg.transportGuards?.escapeStrength || 'medium') === 'medium' ? 'selected' : ''}>只转敏感词句（medium）</option>
+                                                    <option value="high" ${cfg.transportGuards?.escapeStrength === 'high' ? 'selected' : ''}>转全部剧情（high）</option>
+                                                    <option value="extreme" ${cfg.transportGuards?.escapeStrength === 'extreme' ? 'selected' : ''}>短块强转（extreme，费 Token）</option>
                                                 </select>
                                             </div>
                                             <div class="st-gmdp-field">
-                                                <label>4. 防截断工具/外壳</label>
+                                                <label>防截断（分块防中途断掉）</label>
                                                 <select id="st-gmdp-tg-trunc-mode">
-                                                    <option value="off" ${(cfg.transportGuards?.antiTruncMode || 'off') === 'off' ? 'selected' : ''}>off（关闭）</option>
-                                                    <option value="curtain" ${cfg.transportGuards?.antiTruncMode === 'curtain' ? 'selected' : ''}>curtain 纯文本分幕（全兼容）</option>
-                                                    <option value="json_shell" ${cfg.transportGuards?.antiTruncMode === 'json_shell' ? 'selected' : ''}>json_shell 多态分段壳</option>
-                                                    <option value="tool_transport" ${cfg.transportGuards?.antiTruncMode === 'tool_transport' ? 'selected' : ''}>tool_transport 合成工具交付</option>
+                                                    <option value="off" ${(cfg.transportGuards?.antiTruncMode || 'off') === 'off' ? 'selected' : ''}>关闭（off）</option>
+                                                    <option value="curtain" ${cfg.transportGuards?.antiTruncMode === 'curtain' ? 'selected' : ''}>分幕标签包裹（curtain，最稳）</option>
+                                                    <option value="json_shell" ${cfg.transportGuards?.antiTruncMode === 'json_shell' ? 'selected' : ''}>JSON 分段包裹（json_shell）</option>
+                                                    <option value="tool_transport" ${cfg.transportGuards?.antiTruncMode === 'tool_transport' ? 'selected' : ''}>走工具通道返回（tool_transport）</option>
                                                 </select>
                                             </div>
                                             <div class="st-gmdp-field">
-                                                <label>防截断分段强度</label>
+                                                <label>分几段输出</label>
                                                 <select id="st-gmdp-tg-trunc-str">
-                                                    <option value="low" ${cfg.transportGuards?.antiTruncStrength === 'low' ? 'selected' : ''}>low（3 幕/段）</option>
-                                                    <option value="medium" ${(cfg.transportGuards?.antiTruncStrength || 'medium') === 'medium' ? 'selected' : ''}>medium（6 幕/段）</option>
-                                                    <option value="high" ${cfg.transportGuards?.antiTruncStrength === 'high' ? 'selected' : ''}>high（10 幕/段）</option>
+                                                    <option value="low" ${cfg.transportGuards?.antiTruncStrength === 'low' ? 'selected' : ''}>3 段（low）</option>
+                                                    <option value="medium" ${(cfg.transportGuards?.antiTruncStrength || 'medium') === 'medium' ? 'selected' : ''}>6 段（medium）</option>
+                                                    <option value="high" ${cfg.transportGuards?.antiTruncStrength === 'high' ? 'selected' : ''}>10 段（high）</option>
                                                 </select>
                                             </div>
                                             <div class="st-gmdp-field">
-                                                <label>尾注防截断增强（校验前自动剥离）</label>
+                                                <label>结尾防截断尾巴（自动删掉）</label>
                                                 <select id="st-gmdp-tg-trunc-ps">
-                                                    <option value="off" ${(cfg.transportGuards?.antiTruncPostscript || 'off') === 'off' ? 'selected' : ''}>off（关闭）</option>
-                                                    <option value="standard" ${cfg.transportGuards?.antiTruncPostscript === 'standard' ? 'selected' : ''}>standard 客观摘要尾注</option>
-                                                    <option value="boost_words" ${cfg.transportGuards?.antiTruncPostscript === 'boost_words' ? 'selected' : ''}>boost_words 公会铭文尾注</option>
+                                                    <option value="off" ${(cfg.transportGuards?.antiTruncPostscript || 'off') === 'off' ? 'selected' : ''}>关闭（off）</option>
+                                                    <option value="standard" ${cfg.transportGuards?.antiTruncPostscript === 'standard' ? 'selected' : ''}>客观摘要尾巴（standard）</option>
+                                                    <option value="boost_words" ${cfg.transportGuards?.antiTruncPostscript === 'boost_words' ? 'selected' : ''}>公会铭文尾巴（boost_words）</option>
                                                 </select>
                                             </div>
                                             <div class="st-gmdp-field" style="justify-content:flex-end;">
                                                 <div class="st-gmdp-check-row">
-                                                    <label><input type="checkbox" id="st-gmdp-tg-force-tool" ${cfg.transportGuards?.antiTruncForceToolCall ? 'checked' : ''} /> 强制调用工具</label>
-                                                    <label><input type="checkbox" id="st-gmdp-tg-outer-cover" ${cfg.transportGuards?.antiTruncOuterCover ? 'checked' : ''} /> 观察者外层掩护</label>
+                                                    <label><input type="checkbox" id="st-gmdp-tg-force-tool" ${cfg.transportGuards?.antiTruncForceToolCall ? 'checked' : ''} /> 强制用工具返回（仅工具通道）</label>
+                                                    <label><input type="checkbox" id="st-gmdp-tg-outer-cover" ${cfg.transportGuards?.antiTruncOuterCover ? 'checked' : ''} /> 开头加掩护短文（仅工具通道）</label>
                                                 </div>
                                             </div>
                                         </div>

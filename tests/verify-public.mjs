@@ -96,7 +96,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.0.8');
+    assert.equal(manifest.version, '1.0.9');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -135,11 +135,13 @@ test('static purity: manifest & namespace & zero private couplings', () => {
         'src/transport-guards.js', 'src/runtime-log.js',
     ];
     const hostLeakRe = /(?:(?:^|[\s"'`(=])[a-zA-Z]:\\|(?:^|[\s"'`(=])[a-zA-Z]:\/(?!\/)|\/Users\/|Administrator\b|sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/;
+    const attributionLeakRe = /(?:双马尾|twintail|v5\.6\.3)/i;
     for (const rel of files) {
         const buf = fs.readFileSync(path.join(ROOT, rel));
         const text = buf.toString('utf8');
         if (rel !== 'tests/verify-public.mjs') {
             assert.equal(hostLeakRe.test(text), false, `Potential local path or secret leaked in ${rel}`);
+            assert.equal(attributionLeakRe.test(text), false, `Third-party script name leaked in ${rel}`);
         }
         for (const [len, set] of hashByLen.entries()) {
             if (buf.length < len) continue;
