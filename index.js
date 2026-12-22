@@ -88,7 +88,11 @@ import {
 } from './src/director-api.js';
 import {
     DEFAULT_TRANSPORT_GUARDS,
+    GUARD_PRESETS,
+    GUARD_HELP_TEXT,
     normalizeTransportGuards,
+    detectGuardPreset,
+    describeGuardState,
 } from './src/transport-guards.js';
 import { createRuntimeLogStore } from './src/runtime-log.js';
 import {
@@ -2689,62 +2693,82 @@ function mountFloatingModal() {
                                 <details id="st-gmdp-transport-details">
                                     <summary style="cursor:pointer;font-weight:600;font-size:12.5px;padding:2px 0;">破限 · 防路由 · 防截断（默认全关）</summary>
                                     <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px;">
-                                        <div class="st-gmdp-warn-note">只影响导演自己的后台请求，不改预设、世界书和主聊天。遇到拒答、空回或写一半断掉再开；若中转报 400 请关掉对应项。</div>
-                                        <div class="st-gmdp-check-row">
-                                            <label><input type="checkbox" id="st-gmdp-tg-jb" ${cfg.transportGuards?.jbEnabled ? 'checked' : ''} /> 破限（清冲突思考头，减轻拒答）</label>
-                                            <label><input type="checkbox" id="st-gmdp-tg-jb-cp" ${cfg.transportGuards?.jbInjectCheckpoint !== false ? 'checked' : ''} /> 发包前加思考锚点（配合破限减少跑偏）</label>
-                                            <label><input type="checkbox" id="st-gmdp-tg-route-clean" ${cfg.transportGuards?.antiRouteClean ? 'checked' : ''} /> 防路由清洗（去隐形字符与追踪标记）</label>
-                                            <label><input type="checkbox" id="st-gmdp-tg-route-tool" ${cfg.transportGuards?.streamToolAntiRoute ? 'checked' : ''} /> 流式防路由（假装读工具发包）</label>
+                                        <div class="st-gmdp-warn-note">只影响导演自己的后台请求，不改预设、世界书和主聊天。平时保持「完全关闭」；鼠标放选项上或点小问号 <b>?</b> 可看超详细大白话解释。</div>
+                                        <div class="st-gmdp-btn-row" id="st-gmdp-tg-preset-row">
+                                            <button type="button" class="st-gmdp-btn st-gmdp-btn-sm st-gmdp-tg-preset-btn" data-tg-preset="off" title="${escapeHtml(GUARD_HELP_TEXT.preset_off)}">完全关闭</button>
+                                            <button type="button" class="st-gmdp-btn st-gmdp-btn-sm st-gmdp-tg-preset-btn" data-tg-preset="light" title="${escapeHtml(GUARD_HELP_TEXT.preset_light)}">轻度（推荐先试）</button>
+                                            <button type="button" class="st-gmdp-btn st-gmdp-btn-sm st-gmdp-tg-preset-btn" data-tg-preset="medium" title="${escapeHtml(GUARD_HELP_TEXT.preset_medium)}">中度</button>
+                                            <button type="button" class="st-gmdp-btn st-gmdp-btn-sm st-gmdp-tg-preset-btn" data-tg-preset="heavy" title="${escapeHtml(GUARD_HELP_TEXT.preset_heavy)}">重度</button>
+                                            <button type="button" class="st-gmdp-tg-q" data-tg-help="preset_light" title="点看 4 档说明">?</button>
                                         </div>
-                                        <div class="st-gmdp-field-grid-3">
-                                            <div class="st-gmdp-field">
-                                                <label>内容转义（防敏感词误拦）</label>
-                                                <select id="st-gmdp-tg-esc-mode">
-                                                    <option value="off" ${(cfg.transportGuards?.escapeMode || 'off') === 'off' ? 'selected' : ''}>关闭（off）</option>
-                                                    <option value="b64" ${cfg.transportGuards?.escapeMode === 'b64' ? 'selected' : ''}>Base64 编码（b64，推荐）</option>
-                                                    <option value="unicode" ${cfg.transportGuards?.escapeMode === 'unicode' ? 'selected' : ''}>Unicode 编码（unicode）</option>
-                                                </select>
-                                            </div>
-                                            <div class="st-gmdp-field">
-                                                <label>转义范围</label>
-                                                <select id="st-gmdp-tg-esc-str">
-                                                    <option value="medium" ${(cfg.transportGuards?.escapeStrength || 'medium') === 'medium' ? 'selected' : ''}>只转敏感词句（medium）</option>
-                                                    <option value="high" ${cfg.transportGuards?.escapeStrength === 'high' ? 'selected' : ''}>转全部剧情（high）</option>
-                                                    <option value="extreme" ${cfg.transportGuards?.escapeStrength === 'extreme' ? 'selected' : ''}>短块强转（extreme，费 Token）</option>
-                                                </select>
-                                            </div>
-                                            <div class="st-gmdp-field">
-                                                <label>防截断（分块防中途断掉）</label>
-                                                <select id="st-gmdp-tg-trunc-mode">
-                                                    <option value="off" ${(cfg.transportGuards?.antiTruncMode || 'off') === 'off' ? 'selected' : ''}>关闭（off）</option>
-                                                    <option value="curtain" ${cfg.transportGuards?.antiTruncMode === 'curtain' ? 'selected' : ''}>分幕标签包裹（curtain，最稳）</option>
-                                                    <option value="json_shell" ${cfg.transportGuards?.antiTruncMode === 'json_shell' ? 'selected' : ''}>JSON 分段包裹（json_shell）</option>
-                                                    <option value="tool_transport" ${cfg.transportGuards?.antiTruncMode === 'tool_transport' ? 'selected' : ''}>走工具通道返回（tool_transport）</option>
-                                                </select>
-                                            </div>
-                                            <div class="st-gmdp-field">
-                                                <label>分几段输出</label>
-                                                <select id="st-gmdp-tg-trunc-str">
-                                                    <option value="low" ${cfg.transportGuards?.antiTruncStrength === 'low' ? 'selected' : ''}>3 段（low）</option>
-                                                    <option value="medium" ${(cfg.transportGuards?.antiTruncStrength || 'medium') === 'medium' ? 'selected' : ''}>6 段（medium）</option>
-                                                    <option value="high" ${cfg.transportGuards?.antiTruncStrength === 'high' ? 'selected' : ''}>10 段（high）</option>
-                                                </select>
-                                            </div>
-                                            <div class="st-gmdp-field">
-                                                <label>结尾防截断尾巴（自动删掉）</label>
-                                                <select id="st-gmdp-tg-trunc-ps">
-                                                    <option value="off" ${(cfg.transportGuards?.antiTruncPostscript || 'off') === 'off' ? 'selected' : ''}>关闭（off）</option>
-                                                    <option value="standard" ${cfg.transportGuards?.antiTruncPostscript === 'standard' ? 'selected' : ''}>客观摘要尾巴（standard）</option>
-                                                    <option value="boost_words" ${cfg.transportGuards?.antiTruncPostscript === 'boost_words' ? 'selected' : ''}>公会铭文尾巴（boost_words）</option>
-                                                </select>
-                                            </div>
-                                            <div class="st-gmdp-field" style="justify-content:flex-end;">
+                                        <div class="st-gmdp-tg-status" id="st-gmdp-tg-status">${escapeHtml(describeGuardState(cfg.transportGuards))}</div>
+                                        <div class="st-gmdp-tg-help is-hidden" id="st-gmdp-tg-help-box"></div>
+                                        <details id="st-gmdp-tg-custom-details" style="border:1px solid var(--gmdp-line);border-radius:9px;padding:8px 10px;background:var(--gmdp-bg-elev);">
+                                            <summary style="cursor:pointer;font-size:12px;color:var(--gmdp-ink-2);font-weight:600;">手动细调（一般不用动，关着的主项会自动禁用对应子项）</summary>
+                                            <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px;">
                                                 <div class="st-gmdp-check-row">
-                                                    <label><input type="checkbox" id="st-gmdp-tg-force-tool" ${cfg.transportGuards?.antiTruncForceToolCall ? 'checked' : ''} /> 强制用工具返回（仅工具通道）</label>
-                                                    <label><input type="checkbox" id="st-gmdp-tg-outer-cover" ${cfg.transportGuards?.antiTruncOuterCover ? 'checked' : ''} /> 开头加掩护短文（仅工具通道）</label>
+                                                    <label title="${escapeHtml(GUARD_HELP_TEXT.jbEnabled)}"><input type="checkbox" id="st-gmdp-tg-jb" ${cfg.transportGuards?.jbEnabled ? 'checked' : ''} /> 破限 <button type="button" class="st-gmdp-tg-q" data-tg-help="jbEnabled">?</button></label>
+                                                    <label id="st-gmdp-tg-jb-cp-wrap" title="${escapeHtml(GUARD_HELP_TEXT.jbInjectCheckpoint)}"><input type="checkbox" id="st-gmdp-tg-jb-cp" ${cfg.transportGuards?.jbInjectCheckpoint !== false ? 'checked' : ''} /> 让模型别想歪 <button type="button" class="st-gmdp-tg-q" data-tg-help="jbInjectCheckpoint">?</button></label>
+                                                    <label title="${escapeHtml(GUARD_HELP_TEXT.antiRouteClean)}"><input type="checkbox" id="st-gmdp-tg-route-clean" ${cfg.transportGuards?.antiRouteClean ? 'checked' : ''} /> 防路由清洗 <button type="button" class="st-gmdp-tg-q" data-tg-help="antiRouteClean">?</button></label>
+                                                    <label title="${escapeHtml(GUARD_HELP_TEXT.streamToolAntiRoute)}"><input type="checkbox" id="st-gmdp-tg-route-tool" ${cfg.transportGuards?.streamToolAntiRoute ? 'checked' : ''} /> 流式假工具防路由 <button type="button" class="st-gmdp-tg-q" data-tg-help="streamToolAntiRoute">?</button></label>
+                                                </div>
+                                                <div class="st-gmdp-field-grid-3">
+                                                    <div class="st-gmdp-field">
+                                                        <label title="${escapeHtml(GUARD_HELP_TEXT.paddingChars)}">开头中性噪音稀释 <button type="button" class="st-gmdp-tg-q" data-tg-help="paddingChars">?</button></label>
+                                                        <select id="st-gmdp-tg-pad">
+                                                            <option value="0" ${(Number(cfg.transportGuards?.paddingChars) || 0) === 0 ? 'selected' : ''}>关闭（0 字）</option>
+                                                            <option value="2000" ${Number(cfg.transportGuards?.paddingChars) === 2000 ? 'selected' : ''}>轻度（约 2000 字）</option>
+                                                            <option value="4000" ${Number(cfg.transportGuards?.paddingChars) === 4000 ? 'selected' : ''}>较强（约 4000 字）</option>
+                                                        </select>
+                                                    </div>
+                                                    <div class="st-gmdp-field">
+                                                        <label title="${escapeHtml(GUARD_HELP_TEXT.escapeMode)}">内容转义 <button type="button" class="st-gmdp-tg-q" data-tg-help="escapeMode">?</button></label>
+                                                        <select id="st-gmdp-tg-esc-mode">
+                                                            <option value="off" ${(cfg.transportGuards?.escapeMode || 'off') === 'off' ? 'selected' : ''}>关闭（off）</option>
+                                                            <option value="b64" ${cfg.transportGuards?.escapeMode === 'b64' ? 'selected' : ''}>Base64 编码（推荐）</option>
+                                                            <option value="unicode" ${cfg.transportGuards?.escapeMode === 'unicode' ? 'selected' : ''}>Unicode 编码</option>
+                                                        </select>
+                                                    </div>
+                                                    <div class="st-gmdp-field" id="st-gmdp-tg-esc-str-wrap">
+                                                        <label title="${escapeHtml(GUARD_HELP_TEXT.escapeStrength)}">转义范围 <button type="button" class="st-gmdp-tg-q" data-tg-help="escapeStrength">?</button></label>
+                                                        <select id="st-gmdp-tg-esc-str">
+                                                            <option value="medium" ${(cfg.transportGuards?.escapeStrength || 'medium') === 'medium' ? 'selected' : ''}>只转敏感词句（medium）</option>
+                                                            <option value="high" ${cfg.transportGuards?.escapeStrength === 'high' ? 'selected' : ''}>转全部剧情（high）</option>
+                                                            <option value="extreme" ${cfg.transportGuards?.escapeStrength === 'extreme' ? 'selected' : ''}>短块强转（extreme）</option>
+                                                        </select>
+                                                    </div>
+                                                    <div class="st-gmdp-field">
+                                                        <label title="${escapeHtml(GUARD_HELP_TEXT.antiTruncMode)}">防截断方式 <button type="button" class="st-gmdp-tg-q" data-tg-help="antiTruncMode">?</button></label>
+                                                        <select id="st-gmdp-tg-trunc-mode">
+                                                            <option value="off" ${(cfg.transportGuards?.antiTruncMode || 'off') === 'off' ? 'selected' : ''}>关闭（off）</option>
+                                                            <option value="curtain" ${cfg.transportGuards?.antiTruncMode === 'curtain' ? 'selected' : ''}>分幕标签包裹（最稳）</option>
+                                                            <option value="json_shell" ${cfg.transportGuards?.antiTruncMode === 'json_shell' ? 'selected' : ''}>JSON 分段包裹</option>
+                                                            <option value="tool_transport" ${cfg.transportGuards?.antiTruncMode === 'tool_transport' ? 'selected' : ''}>走工具通道返回</option>
+                                                        </select>
+                                                    </div>
+                                                    <div class="st-gmdp-field" id="st-gmdp-tg-trunc-str-wrap">
+                                                        <label title="${escapeHtml(GUARD_HELP_TEXT.antiTruncStrength)}">分几段输出 <span id="st-gmdp-tg-trunc-str-note"></span> <button type="button" class="st-gmdp-tg-q" data-tg-help="antiTruncStrength">?</button></label>
+                                                        <select id="st-gmdp-tg-trunc-str">
+                                                            <option value="low" ${cfg.transportGuards?.antiTruncStrength === 'low' ? 'selected' : ''}>3 段（low）</option>
+                                                            <option value="medium" ${(cfg.transportGuards?.antiTruncStrength || 'medium') === 'medium' ? 'selected' : ''}>6 段（medium）</option>
+                                                            <option value="high" ${cfg.transportGuards?.antiTruncStrength === 'high' ? 'selected' : ''}>10 段（high）</option>
+                                                        </select>
+                                                    </div>
+                                                    <div class="st-gmdp-field">
+                                                        <label title="${escapeHtml(GUARD_HELP_TEXT.antiTruncPostscript)}">结尾防截断尾巴 <button type="button" class="st-gmdp-tg-q" data-tg-help="antiTruncPostscript">?</button></label>
+                                                        <select id="st-gmdp-tg-trunc-ps">
+                                                            <option value="off" ${(cfg.transportGuards?.antiTruncPostscript || 'off') === 'off' ? 'selected' : ''}>关闭（off）</option>
+                                                            <option value="standard" ${cfg.transportGuards?.antiTruncPostscript === 'standard' ? 'selected' : ''}>客观摘要尾巴</option>
+                                                            <option value="boost_words" ${cfg.transportGuards?.antiTruncPostscript === 'boost_words' ? 'selected' : ''}>公会铭文尾巴</option>
+                                                        </select>
+                                                    </div>
+                                                </div>
+                                                <div class="st-gmdp-check-row" id="st-gmdp-tg-tool-only-row">
+                                                    <label id="st-gmdp-tg-force-tool-wrap" title="${escapeHtml(GUARD_HELP_TEXT.antiTruncForceToolCall)}"><input type="checkbox" id="st-gmdp-tg-force-tool" ${cfg.transportGuards?.antiTruncForceToolCall ? 'checked' : ''} /> 强制用工具返回 <button type="button" class="st-gmdp-tg-q" data-tg-help="antiTruncForceToolCall">?</button></label>
+                                                    <label id="st-gmdp-tg-outer-cover-wrap" title="${escapeHtml(GUARD_HELP_TEXT.antiTruncOuterCover)}"><input type="checkbox" id="st-gmdp-tg-outer-cover" ${cfg.transportGuards?.antiTruncOuterCover ? 'checked' : ''} /> 开头加掩护短文 <button type="button" class="st-gmdp-tg-q" data-tg-help="antiTruncOuterCover">?</button></label>
                                                 </div>
                                             </div>
-                                        </div>
+                                        </details>
                                     </div>
                                 </details>
                             </div>
@@ -2854,18 +2878,83 @@ function mountFloatingModal() {
     bindCheck('#st-gmdp-skip0', 'skipFirstMessage');
     bindCheck('#st-gmdp-show-orb', 'showFloatingOrb', v => orbWrapEl?.classList.toggle('is-hidden', !v));
 
+    const syncGuardUiState = () => {
+        const g = normalizeTransportGuards(getSettings().transportGuards);
+        const setChk = (sel, v) => { const el = bd.querySelector(sel); if (el) el.checked = Boolean(v); };
+        const setVal = (sel, v) => { const el = bd.querySelector(sel); if (el) el.value = String(v); };
+        setChk('#st-gmdp-tg-jb', g.jbEnabled);
+        setChk('#st-gmdp-tg-jb-cp', g.jbInjectCheckpoint);
+        setChk('#st-gmdp-tg-route-clean', g.antiRouteClean);
+        setChk('#st-gmdp-tg-route-tool', g.streamToolAntiRoute);
+        setChk('#st-gmdp-tg-force-tool', g.antiTruncForceToolCall);
+        setChk('#st-gmdp-tg-outer-cover', g.antiTruncOuterCover);
+        setVal('#st-gmdp-tg-pad', g.paddingChars);
+        setVal('#st-gmdp-tg-esc-mode', g.escapeMode);
+        setVal('#st-gmdp-tg-esc-str', g.escapeStrength);
+        setVal('#st-gmdp-tg-trunc-mode', g.antiTruncMode);
+        setVal('#st-gmdp-tg-trunc-str', g.antiTruncStrength);
+        setVal('#st-gmdp-tg-trunc-ps', g.antiTruncPostscript);
+
+        // Disable dependent sub-controls clearly when parent toggle is OFF
+        const setDis = (inputSel, wrapSel, disabled) => {
+            const el = bd.querySelector(inputSel);
+            if (el) el.disabled = Boolean(disabled);
+            bd.querySelector(wrapSel)?.classList.toggle('is-disabled', Boolean(disabled));
+        };
+        setDis('#st-gmdp-tg-jb-cp', '#st-gmdp-tg-jb-cp-wrap', !g.jbEnabled);
+        setDis('#st-gmdp-tg-esc-str', '#st-gmdp-tg-esc-str-wrap', g.escapeMode === 'off');
+        const usesSegments = g.antiTruncMode === 'curtain' || g.antiTruncMode === 'json_shell';
+        setDis('#st-gmdp-tg-trunc-str', '#st-gmdp-tg-trunc-str-wrap', !usesSegments);
+        const segNote = bd.querySelector('#st-gmdp-tg-trunc-str-note');
+        if (segNote) segNote.textContent = usesSegments ? '' : '（未生效）';
+        const isToolMode = g.antiTruncMode === 'tool_transport';
+        setDis('#st-gmdp-tg-force-tool', '#st-gmdp-tg-force-tool-wrap', !isToolMode);
+        setDis('#st-gmdp-tg-outer-cover', '#st-gmdp-tg-outer-cover-wrap', !isToolMode);
+
+        const activePreset = detectGuardPreset(g);
+        bd.querySelectorAll('.st-gmdp-tg-preset-btn').forEach(btn => {
+            btn.classList.toggle('st-gmdp-btn-primary', btn.dataset.tgPreset === activePreset);
+        });
+        const statusEl = bd.querySelector('#st-gmdp-tg-status');
+        if (statusEl) statusEl.textContent = describeGuardState(g);
+    };
+    const showGuardHelp = key => {
+        const box = bd.querySelector('#st-gmdp-tg-help-box');
+        if (!box) return;
+        const txt = GUARD_HELP_TEXT[key];
+        if (!txt) { box.classList.add('is-hidden'); return; }
+        box.textContent = txt;
+        box.classList.remove('is-hidden');
+    };
+    bd.querySelectorAll('.st-gmdp-tg-preset-btn').forEach(btn => btn.addEventListener('click', () => {
+        const presetKey = btn.dataset.tgPreset;
+        const p = GUARD_PRESETS[presetKey];
+        if (!p) return;
+        const s = getSettings();
+        s.transportGuards = normalizeTransportGuards({ ...p });
+        saveSettings();
+        syncGuardUiState();
+        showGuardHelp(`preset_${presetKey}`);
+    }));
+    bd.querySelectorAll('.st-gmdp-tg-q').forEach(btn => btn.addEventListener('click', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        showGuardHelp(btn.dataset.tgHelp);
+    }));
     const bindGuardCheck = (sel, key) => {
         bd.querySelector(sel)?.addEventListener('change', e => {
             const s = getSettings();
             s.transportGuards = normalizeTransportGuards({ ...(s.transportGuards || {}), [key]: e.target.checked });
             saveSettings();
+            syncGuardUiState();
         });
     };
-    const bindGuardVal = (sel, key) => {
+    const bindGuardVal = (sel, key, xf = v => v) => {
         bd.querySelector(sel)?.addEventListener('change', e => {
             const s = getSettings();
-            s.transportGuards = normalizeTransportGuards({ ...(s.transportGuards || {}), [key]: e.target.value });
+            s.transportGuards = normalizeTransportGuards({ ...(s.transportGuards || {}), [key]: xf(e.target.value) });
             saveSettings();
+            syncGuardUiState();
         });
     };
     bindGuardCheck('#st-gmdp-tg-jb', 'jbEnabled');
@@ -2874,11 +2963,13 @@ function mountFloatingModal() {
     bindGuardCheck('#st-gmdp-tg-route-tool', 'streamToolAntiRoute');
     bindGuardCheck('#st-gmdp-tg-force-tool', 'antiTruncForceToolCall');
     bindGuardCheck('#st-gmdp-tg-outer-cover', 'antiTruncOuterCover');
+    bindGuardVal('#st-gmdp-tg-pad', 'paddingChars', v => Number(v) || 0);
     bindGuardVal('#st-gmdp-tg-esc-mode', 'escapeMode');
     bindGuardVal('#st-gmdp-tg-esc-str', 'escapeStrength');
     bindGuardVal('#st-gmdp-tg-trunc-mode', 'antiTruncMode');
     bindGuardVal('#st-gmdp-tg-trunc-str', 'antiTruncStrength');
     bindGuardVal('#st-gmdp-tg-trunc-ps', 'antiTruncPostscript');
+    syncGuardUiState();
 
     bindVal('#st-gmdp-pos', 'injectPosition', String, () => applyExtensionPrompt(null));
     bindVal('#st-gmdp-depth', 'injectDepth', v => Math.max(0, Math.min(20, Math.floor(Number(v) || 0))), () => applyExtensionPrompt(null));

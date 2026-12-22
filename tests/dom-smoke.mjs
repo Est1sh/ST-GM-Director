@@ -607,6 +607,20 @@ async function main() {
         assert.equal(doc.getElementById('st-gmdp-tg-jb').checked, false, 'jbEnabled must default OFF');
         assert.equal(doc.getElementById('st-gmdp-tg-esc-mode').value, 'off', 'escapeMode must default off');
         assert.equal(doc.getElementById('st-gmdp-tg-trunc-mode').value, 'off', 'antiTruncMode must default off');
+        assert.equal(doc.getElementById('st-gmdp-tg-trunc-str').disabled, true, 'segment count dropdown must be disabled when antiTruncMode is off');
+        assert.equal(doc.getElementById('st-gmdp-tg-esc-str').disabled, true, 'escape range must be disabled when escapeMode is off');
+        assert.equal(doc.getElementById('st-gmdp-tg-force-tool').disabled, true, 'force-tool must be disabled outside tool_transport');
+        assert.equal(doc.getElementById('st-gmdp-tg-jb-cp').disabled, true, 'anti-distract checkpoint must be disabled when jbEnabled is off');
+        // Click 轻度 preset -> enables segments, padding & checkpoint, updates status & shows help box
+        doc.querySelector('[data-tg-preset="light"]').click();
+        assert.equal(doc.getElementById('st-gmdp-tg-trunc-str').disabled, false, '轻度 must enable segment count');
+        assert.equal(doc.getElementById('st-gmdp-tg-pad').value, '2000', '轻度 must set 2000-char neutral padding');
+        assert.equal(doc.getElementById('st-gmdp-tg-help-box').classList.contains('is-hidden'), false, 'clicking preset must show plain-Chinese help box');
+        assert.ok(doc.getElementById('st-gmdp-tg-status').textContent.includes('轻度'));
+        // Click 完全关闭 -> disables sub-controls cleanly again
+        doc.querySelector('[data-tg-preset="off"]').click();
+        assert.equal(doc.getElementById('st-gmdp-tg-trunc-str').disabled, true, '完全关闭 must re-disable segment count');
+        assert.equal(doc.getElementById('st-gmdp-tg-pad').value, '0', '完全关闭 must reset padding to 0');
 
         // 6b. Always-visible runtime log button & floating log drawer
         const openLogsBtn = doc.getElementById('st-gmdp-open-logs');

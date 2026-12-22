@@ -57,6 +57,9 @@ import {
 } from '../src/director-api.js';
 import {
     DEFAULT_TRANSPORT_GUARDS,
+    GUARD_PRESETS,
+    detectGuardPreset,
+    describeGuardState,
     applyTransportGuardsToRequest,
     unwrapTransportResponse,
     unwrapCurtainBlocks,
@@ -96,7 +99,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.0.9');
+    assert.equal(manifest.version, '1.0.10');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -692,6 +695,25 @@ test('transport guards & runtime log & default medium effort', () => {
     const offRes = applyTransportGuardsToRequest({ messages: origMsgs, guards: DEFAULT_TRANSPORT_GUARDS });
     assert.equal(JSON.stringify(offRes.messages), origSnap);
     assert.equal(offRes.meta.activeTags.length, 0);
+    assert.equal(detectGuardPreset(GUARD_PRESETS.off), 'off');
+    assert.equal(detectGuardPreset(GUARD_PRESETS.light), 'light');
+    assert.equal(detectGuardPreset(GUARD_PRESETS.heavy), 'heavy');
+    assert.ok(describeGuardState(GUARD_PRESETS.off).includes('完全关闭'));
+
+    // Neutral head padding (idempotent)
+    const padRes = applyTransportGuardsToRequest({
+        messages: [{ role: 'system', content: 'SYS' }, { role: 'user', content: 'HI' }],
+        guards: GUARD_PRESETS.light,
+        seedKey: 'p1',
+    });
+    assert.ok(padRes.messages[0].content.startsWith('<background_reference_log>'));
+    assert.ok(padRes.messages[0].content.length >= 2000);
+    const padTwice = applyTransportGuardsToRequest({
+        messages: padRes.messages,
+        guards: { paddingChars: 2000 },
+        seedKey: 'p1',
+    });
+    assert.equal((padTwice.messages[0].content.match(/<background_reference_log>/g) || []).length, 1, 'head padding must be idempotent');
 
     // B64 escape: ONLY dynamic sections escaped, static rules & trailing assistant untouched, caller array unmutated
     const b64Res = applyTransportGuardsToRequest({

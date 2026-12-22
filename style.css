@@ -1437,3 +1437,43 @@
     word-break: break-word;
     font-size: 11px;
 }
+.st-gmdp-tg-status {
+    padding: 7px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    color: var(--gmdp-ink);
+    background: var(--gmdp-bg-elev);
+    border: 1px solid var(--gmdp-line);
+}
+.st-gmdp-tg-help {
+    padding: 9px 11px;
+    border-radius: 8px;
+    font-size: 11.8px;
+    line-height: 1.55;
+    white-space: pre-line;
+    color: var(--gmdp-ink-2);
+    background: var(--gmdp-accent-soft);
+    border: 1px solid rgba(212, 175, 111, 0.42);
+}
+.st-gmdp-tg-help.is-hidden { display: none; }
+.st-gmdp-tg-q {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    margin-left: 2px;
+    border-radius: 999px;
+    border: 1px solid var(--gmdp-line-strong);
+    background: var(--gmdp-bg-surface);
+    color: var(--gmdp-ink-dim);
+    font-size: 10px;
+    font-weight: 700;
+    cursor: pointer;
+    vertical-align: middle;
+}
+.st-gmdp-tg-q:hover { color: var(--gmdp-accent); border-color: var(--gmdp-accent); }
+.is-disabled { opacity: 0.48; }
+.is-disabled select,
+.is-disabled input { cursor: not-allowed; }
