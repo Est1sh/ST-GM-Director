@@ -64,6 +64,7 @@ import {
     computeCumulativeBookTelemetry,
     computeArchitectContextFingerprint,
     findTurnUserMessageBefore,
+    loadStRegexEngine,
     DEFAULT_MVU_SUMMARY_MAX_CHARS,
     DEFAULT_OPENING_PHASE_CHARS,
     DEFAULT_THINKING_TAGS,
@@ -569,9 +570,10 @@ function buildLiveSlotPayload(beforeFloorIndex = null, genType = '') {
         skipFirstMessage: cfg.skipFirstMessage !== false,
         settings: cfg,
         bookScaleHeader: preset?.wrappers?.bookScaleHeader || '',
+        applyStRegex: cfg.applyStRegex !== false,
     });
 
-    const userTurn = findTurnUserMessageBefore(chat, effectiveBefore);
+    const userTurn = findTurnUserMessageBefore(chat, effectiveBefore, { applyStRegex: cfg.applyStRegex !== false, settings: cfg });
     const cycleSuppressed = generationCycleSeq > 0 && architectSuppressedCycleSeq === generationCycleSeq;
     let blueprint = null;
     if (cfg.chapterArchitectEnabled && ctx.chatMetadata && userTurn && !cycleSuppressed) {
@@ -1211,7 +1213,7 @@ function renderOverviewAndOrb() {
         const offset = circumference * (1 - pct);
         const verdictText = active ? (VERDICT_LABELS[active.verdict] || active.verdict) : '尚无快照';
         const riskCls = active?.dropoffRisk === '高' ? 'is-err' : active?.dropoffRisk === '中' ? 'is-warn' : active?.dropoffRisk === '低' ? 'is-ok' : 'is-idle';
-        const bookTel = computeCumulativeBookTelemetry(chat, { skipFirstMessage: cfg.skipFirstMessage !== false, settings: cfg });
+        const bookTel = computeCumulativeBookTelemetry(chat, { skipFirstMessage: cfg.skipFirstMessage !== false, settings: cfg, applyStRegex: cfg.applyStRegex !== false });
 
         const barsHtml = trend.length === 0
             ? '<div style="font-size:11px;color:var(--gmdp-ink-dim);align-self:center;width:100%;text-align:center;">暂无历史走势</div>'
@@ -4080,6 +4082,7 @@ function initExtension() {
     mountFloatingOrb();
     mountExtensionsMenuItem();
     syncTimelineAndPrompt();
+    void loadStRegexEngine().then(eng => { if (eng) syncTimelineAndPrompt(); });
 
     globalThis.STGMDirectorPublicAPI = {
         version: APP_VERSION,

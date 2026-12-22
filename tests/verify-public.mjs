@@ -99,7 +99,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.3.0');
+    assert.equal(manifest.version, '1.3.1');
     assert.equal(manifest.auto_update, true);
     assert.equal(manifest.homePage, 'https://github.com/Est1sh/ST-GM-Director');
     assert.equal(manifest.generate_interceptor, 'stGmDirectorPublicInterceptor');
@@ -1141,6 +1141,65 @@ await (async () => {
         assert.ok(!leakRe.test(a) && !leakRe.test(b), `${p.id} contains private/special-case leak`);
         assert.ok(p.wrappers.blueprintHeader.includes('OOC'), `${p.id} blueprintHeader missing OOC veto`);
     }
+    passed++;
+    console.log(`PASS ${testName}`);
+})();
+
+// 9i. v1.3.1 ST prompt regex applied uniformly to book telemetry, voice telemetry, and findTurnUserMessageBefore
+await (async () => {
+    const testName = 'v1.3.1 ST prompt regex applied to book/voice telemetry & userImpulse';
+    const {
+        computeCumulativeBookTelemetry,
+        computeProseVoiceTelemetry,
+        findTurnUserMessageBefore,
+        buildDirectorContextBundle,
+        buildArchitectContextBundle,
+    } = await import('../src/context-builder.js');
+
+    const imgBlock = '<image>image###sfw, ' + 'tag_item, '.repeat(120) + '</image>';
+    const prose = '壁炉里的松木噼啪炸开一点火星，干热的焦香气漫过鼻尖。他睁开眼，抬手掐了把自己的脸颊，真切得发疼。'.repeat(10);
+    const chat = [
+        { is_user: false, mes: '开场白短桩。' },
+        { is_user: true, mes: '<draft>草稿</draft>推开木门观察走廊。' },
+        { is_user: false, mes: `${prose}\n\n${imgBlock}\n\n${prose}` },
+    ];
+    const mockRegexEngine = {
+        regex_placement: { USER_INPUT: 1, AI_OUTPUT: 2 },
+        getRegexedString(src, placement, opts) {
+            assert.equal(opts.isPrompt, true);
+            assert.equal(opts.depth, 0);
+            if (placement === 2) return src.replace(/<image>[\s\S]*?<\/image>/gi, '');
+            if (placement === 1) return src.replace(/<draft>[\s\S]*?<\/draft>/gi, '');
+            return src;
+        },
+    };
+    const settingsOn = { applyStRegex: true, enableProseTelemetry: true, includeCharacterWorldbook: false, includeCard: false, includePersona: false, includeMvu: false };
+    const settingsOff = { ...settingsOn, applyStRegex: false };
+
+    const rawBook = computeCumulativeBookTelemetry(chat, { settings: settingsOff, regexEngine: mockRegexEngine });
+    const regBook = computeCumulativeBookTelemetry(chat, { settings: settingsOn, regexEngine: mockRegexEngine });
+    assert.ok(rawBook.totalPureProseChars > 2000);
+    assert.equal(regBook.totalPureProseChars, (prose + prose).replace(/\s+/g, '').length);
+
+    const rawVoice = computeProseVoiceTelemetry(chat, { settings: settingsOff, regexEngine: mockRegexEngine });
+    const regVoice = computeProseVoiceTelemetry(chat, { settings: settingsOn, regexEngine: mockRegexEngine });
+    assert.ok(rawVoice.pureChars > 2000);
+    assert.equal(regVoice.pureChars, (prose + prose).replace(/\s+/g, '').length);
+    assert.equal(regVoice.paraCount, 2);
+
+    const turnRaw = findTurnUserMessageBefore(chat, 2, { applyStRegex: false, regexEngine: mockRegexEngine });
+    const turnReg = findTurnUserMessageBefore(chat, 2, { applyStRegex: true, regexEngine: mockRegexEngine });
+    assert.ok(turnRaw.cleanedText.includes('草稿'));
+    assert.ok(!turnReg.cleanedText.includes('草稿') && turnReg.cleanedText.includes('推开木门'));
+    assert.equal(turnRaw.fingerprint, turnReg.fingerprint);
+
+    const dirBundle = await buildDirectorContextBundle({ chat }, { settings: settingsOn, regexEngine: mockRegexEngine });
+    assert.equal(dirBundle.bookTelemetry.totalPureProseChars, regBook.totalPureProseChars);
+    assert.equal(dirBundle.proseVoiceTelemetry.pureChars, regVoice.pureChars);
+    assert.equal(dirBundle.openingPhase, true);
+
+    const archBundle = await buildArchitectContextBundle({ chat: chat.slice(0, 2) }, { settings: settingsOn, regexEngine: mockRegexEngine });
+    assert.ok(!archBundle.userImpulse.includes('草稿') && archBundle.userImpulse.includes('推开木门'));
     passed++;
     console.log(`PASS ${testName}`);
 })();

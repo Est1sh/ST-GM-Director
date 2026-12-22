@@ -76,6 +76,8 @@ export function computeProseVoiceTelemetry(chat = [], {
     beforeFloorIndex = null,
     skipFirstMessage = true,
     settings = {},
+    applyStRegex = undefined,
+    regexEngine = undefined,
 } = {}) {
     const empty = {
         floorIndex: -1,
@@ -112,6 +114,11 @@ export function computeProseVoiceTelemetry(chat = [], {
         ? Math.min(chat.length, Math.max(0, beforeFloorIndex))
         : chat.length;
 
+    const useRegex = applyStRegex !== undefined ? Boolean(applyStRegex) : settings.applyStRegex !== false;
+    const resolvedRegexEngine = regexEngine !== undefined
+        ? regexEngine
+        : (useRegex ? getCachedStRegexEngine() : null);
+
     let targetIdx = -1;
     let body = '';
     for (let i = endExclusive - 1; i >= 0; i--) {
@@ -120,7 +127,10 @@ export function computeProseVoiceTelemetry(chat = [], {
         const raw = String(msg.mes ?? '').trim();
         if (!raw || raw === '...') continue;
 
-        const { text: stripped, hasProseTag } = stripConfiguredBlocks(raw, {
+        const regexed = (useRegex && resolvedRegexEngine)
+            ? applySafeStPromptRegex(raw, { isUser: false, regexEngine: resolvedRegexEngine }).text
+            : raw;
+        const { text: stripped, hasProseTag } = stripConfiguredBlocks(regexed, {
             thinkingTags: settings.thinkingTags ?? DEFAULT_THINKING_TAGS,
             skipBlockTags: settings.skipBlockTags ?? DEFAULT_SKIP_BLOCK_TAGS,
             proseTag: settings.proseTag ?? DEFAULT_PROSE_TAG,
@@ -279,15 +289,22 @@ export function pruneMvuNoise(value, depth = 0) {
 }
 
 const REGEX_PLACEMENT_FALLBACK = Object.freeze({ USER_INPUT: 1, AI_OUTPUT: 2 });
+let cachedRegexEngine = null;
+
+export function getCachedStRegexEngine() {
+    return cachedRegexEngine;
+}
 
 export async function loadStRegexEngine() {
+    if (cachedRegexEngine) return cachedRegexEngine;
     try {
         const mod = await import('../../../regex/engine.js');
         if (mod && typeof mod.getRegexedString === 'function') {
-            return {
+            cachedRegexEngine = {
                 getRegexedString: mod.getRegexedString,
                 regex_placement: mod.regex_placement || REGEX_PLACEMENT_FALLBACK,
             };
+            return cachedRegexEngine;
         }
     } catch {
         // Unavailable in headless tests
@@ -377,6 +394,8 @@ export function computeCumulativeBookTelemetry(chat = [], {
     skipFirstMessage = true,
     settings = {},
     bookScaleHeader = '',
+    applyStRegex = undefined,
+    regexEngine = undefined,
 } = {}) {
     const empty = {
         assistantChapters: 0,
@@ -395,6 +414,11 @@ export function computeCumulativeBookTelemetry(chat = [], {
         ? Math.min(chat.length, Math.max(0, beforeFloorIndex))
         : chat.length;
 
+    const useRegex = applyStRegex !== undefined ? Boolean(applyStRegex) : settings.applyStRegex !== false;
+    const resolvedRegexEngine = regexEngine !== undefined
+        ? regexEngine
+        : (useRegex ? getCachedStRegexEngine() : null);
+
     let assistantChapters = 0;
     let totalPureProseChars = 0;
     let firstTp = '';
@@ -406,10 +430,13 @@ export function computeCumulativeBookTelemetry(chat = [], {
         const raw = String(msg.mes ?? '').trim();
         if (!raw || raw === '...') continue;
 
-        const tpMatch = /<tp\b[^>]*>([\s\S]*?)<\/tp\s*>/i.exec(raw);
+        const regexed = (useRegex && resolvedRegexEngine)
+            ? applySafeStPromptRegex(raw, { isUser: false, regexEngine: resolvedRegexEngine }).text
+            : raw;
+        const tpMatch = /<tp\b[^>]*>([\s\S]*?)<\/tp\s*>/i.exec(regexed);
         const tpText = tpMatch ? tpMatch[1].replace(/\s+/g, ' ').trim() : '';
 
-        const { text: stripped, hasProseTag } = stripConfiguredBlocks(raw, {
+        const { text: stripped, hasProseTag } = stripConfiguredBlocks(regexed, {
             thinkingTags: settings.thinkingTags ?? DEFAULT_THINKING_TAGS,
             skipBlockTags: settings.skipBlockTags ?? DEFAULT_SKIP_BLOCK_TAGS,
             proseTag: settings.proseTag ?? DEFAULT_PROSE_TAG,
@@ -598,8 +625,16 @@ export function extractCompactMvuSummary(chat = [], {
     return '';
 }
 
-export function findTurnUserMessageBefore(chat = [], beforeFloorIndex = null) {
+export function findTurnUserMessageBefore(chat = [], beforeFloorIndex = null, {
+    applyStRegex = true,
+    regexEngine = undefined,
+    settings = {},
+} = {}) {
     if (!Array.isArray(chat) || chat.length === 0) return null;
+    const useRegex = applyStRegex !== undefined ? Boolean(applyStRegex) : settings.applyStRegex !== false;
+    const resolvedRegexEngine = regexEngine !== undefined
+        ? regexEngine
+        : (useRegex ? getCachedStRegexEngine() : null);
     const endExclusive = Number.isInteger(beforeFloorIndex)
         ? Math.min(chat.length, Math.max(0, beforeFloorIndex))
         : chat.length;
@@ -612,7 +647,7 @@ export function findTurnUserMessageBefore(chat = [], beforeFloorIndex = null) {
             return {
                 floorIndex: i,
                 rawText: raw,
-                cleanedText: cleanMessageProse(raw, { isUser: true }) || raw,
+                cleanedText: cleanMessageProse(raw, { isUser: true, applyStRegex: useRegex, regexEngine: resolvedRegexEngine, settings }) || raw,
                 fingerprint: computeMessageFingerprint(raw),
             };
         }
@@ -744,11 +779,15 @@ export async function buildDirectorContextBundle(ctx, {
         skipFirstMessage: settings.skipFirstMessage !== false,
         settings,
         bookScaleHeader,
+        applyStRegex: useRegex,
+        regexEngine: resolvedRegexEngine,
     });
     const proseVoiceTelemetry = computeProseVoiceTelemetry(chat, {
         beforeFloorIndex: upToFloorExclusive,
         skipFirstMessage: settings.skipFirstMessage !== false,
         settings,
+        applyStRegex: useRegex,
+        regexEngine: resolvedRegexEngine,
     });
     const openingPhaseChars = Number(bookTelemetry?.totalPureProseChars) || 0;
     const openingThreshold = Math.max(0, Number(settings.openingPhaseMaxChars ?? DEFAULT_OPENING_PHASE_CHARS));
@@ -841,24 +880,32 @@ export async function buildArchitectContextBundle(ctx, {
     ejsApi = null,
 } = {}) {
     const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
-    const resolvedTurn = userTurn || findTurnUserMessageBefore(chat, beforeFloorIndex);
-    const upToFloorExclusive = resolvedTurn ? resolvedTurn.floorIndex : (Number.isInteger(beforeFloorIndex) ? beforeFloorIndex : chat.length);
     const historyTurns = Math.max(1, Math.min(20, Number(settings.architectHistoryTurns) || Math.min(Number(settings.historyTurns) || 10, 8)));
     const useRegex = settings.applyStRegex !== false;
     const resolvedRegexEngine = regexEngine !== undefined
         ? regexEngine
         : (useRegex ? await loadStRegexEngine() : null);
+    const resolvedTurn = userTurn || findTurnUserMessageBefore(chat, beforeFloorIndex, {
+        applyStRegex: useRegex,
+        regexEngine: resolvedRegexEngine,
+        settings,
+    });
+    const upToFloorExclusive = resolvedTurn ? resolvedTurn.floorIndex : (Number.isInteger(beforeFloorIndex) ? beforeFloorIndex : chat.length);
 
     const bookTelemetry = computeCumulativeBookTelemetry(chat, {
         beforeFloorIndex: upToFloorExclusive,
         skipFirstMessage: settings.skipFirstMessage !== false,
         settings,
         bookScaleHeader,
+        applyStRegex: useRegex,
+        regexEngine: resolvedRegexEngine,
     });
     const proseVoiceTelemetry = computeProseVoiceTelemetry(chat, {
         beforeFloorIndex: upToFloorExclusive,
         skipFirstMessage: settings.skipFirstMessage !== false,
         settings,
+        applyStRegex: useRegex,
+        regexEngine: resolvedRegexEngine,
     });
     const openingPhaseChars = Number(bookTelemetry?.totalPureProseChars) || 0;
     const openingThreshold = Math.max(0, Number(settings.openingPhaseMaxChars ?? DEFAULT_OPENING_PHASE_CHARS));
@@ -879,7 +926,8 @@ export async function buildArchitectContextBundle(ctx, {
     const mvuMaxChars = Number(settings.mvuSummaryMaxChars ?? DEFAULT_MVU_SUMMARY_MAX_CHARS);
     const mvuSummary = settings.includeMvu !== false ? extractCompactMvuSummary(chat, { upToFloorExclusive, maxChars: mvuMaxChars }) : '';
     const targetWordRange = resolveTargetWordRange(ctx, settings);
-    const userImpulse = resolvedTurn?.cleanedText || resolvedTurn?.rawText || '';
+    const userImpulse = resolvedTurn?.cleanedText
+        || (resolvedTurn?.rawText ? (cleanMessageProse(resolvedTurn.rawText, { isUser: true, applyStRegex: useRegex, regexEngine: resolvedRegexEngine, settings }) || resolvedTurn.rawText) : '');
 
     let worldbookBundle = {
         bookNames: [], text: '', blueCount: 0, greenCount: 0,
