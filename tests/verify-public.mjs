@@ -1340,7 +1340,7 @@ await (async () => {
     const { resolveBoundCharacterWorldbookNames, loadCharacterWorldbookBundle } = await import('../src/worldbook-reader.js');
     const { buildArchitectContextBundle, computeArchitectContextFingerprint } = await import('../src/context-builder.js');
     const { createBuiltinPresets, assemblePresetSystemPrompt, PRESET_SCHEMA_VERSION: v130Schema } = await import('../src/prompt-presets.js');
-    assert.equal(v130Schema, 7);
+    assert.equal(v130Schema, 8);
     const { extractTolerantXmlTag } = await import('../src/response-format.js');
     const stageATags = ['rebuild_verdict', 'appeal_score', 'dropoff_risk', 'director_audit', 'gm_director'];
     const strayAuditRaw = '<director_audit>5. 上一轮 <gm_director> 笔记在[2.]留了空壳。</director_audit><gm_director>[1.] A\n[2.] B [1/5]\n[3.] C\n[4.] D\n[5.] E\n[6.] F</gm_director>';
