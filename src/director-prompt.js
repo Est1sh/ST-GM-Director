@@ -82,13 +82,15 @@ export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, p
     if (contextBundle.proseVoiceTelemetry?.formattedXml) {
         sections.push(contextBundle.proseVoiceTelemetry.formattedXml);
     }
-    const prevScore = Number(contextBundle.previousMeta?.appealScore);
+    const rawPrevScore = contextBundle.previousMeta?.appealScore;
+    const hasPrevScore = rawPrevScore != null && String(rawPrevScore).trim() !== '';
+    const prevScore = hasPrevScore ? Number(rawPrevScore) : NaN;
     const lowStreak = Number(contextBundle.consecutiveLowCount) || 0;
-    if ((Number.isFinite(prevScore) && prevScore <= 5 && contextBundle.previousMeta?.appealScore != null) || lowStreak >= 1) {
+    if ((hasPrevScore && Number.isFinite(prevScore) && prevScore <= 5) || lowStreak >= 1) {
         sections.push(
             `【连续低分重构红警】：上一轮看点分已低至 ${Number.isFinite(prevScore) ? `${prevScore}/10` : '≤5/10'}（连续低分计次：${Math.max(1, lowStreak)}）。若本轮仍停在 ≤5/10 的原地打转状态，必须裁决 <rebuild_verdict>FULL_REBUILD</rebuild_verdict> 整盘换血重塑。`,
         );
-    } else if (Number.isFinite(prevScore) && prevScore <= 6) {
+    } else if (hasPrevScore && Number.isFinite(prevScore) && prevScore <= 6) {
         sections.push(
             `【中低分复盘要求】：上一轮只有 ${prevScore}/10，属于明确未达健康区间的成稿。必须从已落盘正文与已有审计证据中找出最影响阅读的原因，判断属于宏观铺排、近景落地、人物一致性、因果衔接还是读感节奏；在本轮评分中继续按证据如实打分，并把能从卷级逻辑调整的方向写明。不得把 6 分描述为顺跑，也不得用抬高分数替代改善。Stage A 只给宏观方向和成立条件，不能预写未来输入下的具体场景或人物动作。`,
         );
@@ -117,6 +119,7 @@ export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, p
     if (contextBundle.mvuSummary) {
         sections.push(`=== 当前状态变量快照（只读参考） ===\n${contextBundle.mvuSummary}`);
     }
+    sections.push('卷级纠偏：若成稿暴露关键缺陷，把方向写成“应改变的叙事结果及其成立条件”，并说明读者届时能从什么变化看出改善。区分需要调整的长线与已经成立、应保留的部分。兑现窗口是叙事条件成熟的时段，不等于要求下一章引入陌生事件或兑现收益。');
     if (contextBundle.previousDirectorText) {
         const meta = contextBundle.previousMeta;
         const label = meta

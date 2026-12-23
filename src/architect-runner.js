@@ -285,7 +285,7 @@ export async function executeChapterArchitectRun({
         consecutiveLowCount,
         scoreTrend,
         wrapperTemplate: preset?.wrappers?.redAlertHeader || '',
-        mode: cfg.auditFeedbackMode || 'auto',
+        mode: cfg.auditFeedbackMode || 'always',
     });
 
     try {
@@ -365,7 +365,6 @@ export async function executeChapterArchitectRun({
             blueprintIdealMinChars: Number(cfg.blueprintIdealMinChars) || 400,
             blueprintIdealMaxChars: Number(cfg.blueprintIdealMaxChars) || 1500,
             blueprintHardMaxChars: Number(cfg.blueprintHardMaxChars) || 4000,
-            requireCorrectionBridge: requiresChapterCorrectionBridge(redAlertXml),
         };
 
         const res = await callApiFn(architectApiCfg, messages, {

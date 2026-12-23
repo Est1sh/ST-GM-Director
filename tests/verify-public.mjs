@@ -109,7 +109,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.4.8');
+    assert.equal(manifest.version, '1.5.0');
     assert.equal(APP_VERSION, manifest.version);
     assert.equal(fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim(), manifest.version);
     assert.equal(manifest.auto_update, true);
@@ -223,7 +223,7 @@ test('prompt presets: 3 full-skeleton builtins pass contract, strict-rule & migr
     for (const key of ['三引擎剪辑律', '非 A→B', '反万物归宗', '表里双解', '正交外部漩涡', '连续两轮', 'reader_feedback_board', '核心看点锚定', '社会位格']) {
         assert.ok(fullA.includes(key), `Missing core Stage A concept: ${key}`);
     }
-    for (const key of ['接受度曲线', '20/75', '展现', '铺垫', '兑现', '余波', 'reader_feedback_board', '六项不可逆战略大抉择']) {
+    for (const key of ['接受度曲线', '20/75', '展现', '铺垫', '兑现', '余波', 'reader_feedback_board', '五项不可逆战略大抉择']) {
         assert.ok(fullB.includes(key), `Missing core Stage B concept: ${key}`);
     }
 
@@ -232,7 +232,7 @@ test('prompt presets: 3 full-skeleton builtins pass contract, strict-rule & migr
     for (const token of [
         'API Base URL', 'API Key', '测试连接', '拉取模型',
         'pv-mod-preview', 'pv-preset-export', 'pv-preset-import',
-        '三引擎剪辑律', '六项不可逆战略大抉择', '接受度曲线',
+        '三引擎剪辑律', '五项不可逆战略大抉择', '接受度曲线',
         'slice_of_life_sweet', 'dark_realism',
         '新手教程', 'pv-onboarding-banner', '复制脱敏诊断', '全参数大白话速查词典',
         'data-weight="high"', 'data-sticky-weight="high"', 'editorNoteHeader',
@@ -547,23 +547,16 @@ test('stage B parser & bypass guards', () => {
     assert.match(correctionPrompt.content, /本章纠偏闭环（A 管宏观诊断；B 只处理本章）/);
     assert.match(correctionPrompt.content, /馈赠、机缘或力量来源/);
     assert.match(correctionPrompt.content, /不得为制造爽点而改写身份、权力关系或既有性格/);
+    assert.match(correctionPrompt.content, /审计是诊断依据，不是逐项清单或下一章剧本/);
     const steadyPrompt = buildArchitectUserMessages({ userImpulse: '继续', redAlertXml: stableDigest })[1];
     assert.doesNotMatch(steadyPrompt.content, /本章纠偏闭环（A 管宏观诊断；B 只处理本章）/);
 
     const correctionBlueprint = `[拍子与潮汐]\n本章以关系试探为主，保留轻松余韵。\n[一核多幕实体分镜]\n茶摊对账，交代纸面差异与人物反应。\n[短线现钞与长线暗扣]\n旧账留下可追查的日期。\n[高上限火花与反雷区]\n删去无因果的突然馈赠。\n[章末落点]\n双方约定下一次核验。\n[本章纠偏核对]\n- 对应审计项与处置：2. 旧账缺少来源说明（本章处理）。\n- 当前因果入口：用户主动要求核对旧账，账页有可查日期。\n- 本章执行变化：说明差异来源，并让人物按各自利益回应。\n- 可见验收证据：读者看到账目、来源和关系反应形成闭环。\n- 宏观暂缓项与触发条件：无。`;
     const correctionCheck = validateArchitectBlueprint(correctionBlueprint, { requireCorrectionBridge: true });
     assert.equal(correctionCheck.ok, true, correctionCheck.issues.join('; '));
-    const invalidAuditId = correctionBlueprint.replace('2. 旧账缺少来源说明', '6. 旧账缺少来源说明');
-    assert.equal(validateArchitectBlueprint(invalidAuditId, { requireCorrectionBridge: true }).ok, false,
-        'correction bridge must cite a real Stage A audit ID from 1–5');
-    const invalidDeferral = correctionBlueprint
-        .replace('2. 旧账缺少来源说明（本章处理）', '2. 旧账缺少来源说明（后续铺垫）')
-        .replace('当前因果入口：用户主动要求核对旧账，账页有可查日期。', '当前因果入口：目前未建立相关势力的接触关系。')
-        .replace('本章执行变化：说明差异来源，并让人物按各自利益回应。', '本章执行变化：本章无自然入口。')
-        .replace('可见验收证据：读者看到账目、来源和关系反应形成闭环。', '可见验收证据：无。')
-        .replace('宏观暂缓项与触发条件：无。', '宏观暂缓项与触发条件：以后有机会再处理。');
-    assert.equal(validateArchitectBlueprint(invalidDeferral, { requireCorrectionBridge: true }).ok, false,
-        'deferral must explain the missing causal condition and name a concrete future trigger');
+    const withoutCorrectionForm = correctionBlueprint.slice(0, correctionBlueprint.indexOf('[本章纠偏核对]')).trim();
+    assert.equal(validateArchitectBlueprint(withoutCorrectionForm, { requireCorrectionBridge: true, lenient: true }).ok, true,
+        'correction prose must remain advisory instead of requiring a fixed field form');
 
     const chat = [
         { is_user: false, mes: '刚才触发了 [COMBAT_START] 战斗开始。' },
@@ -748,13 +741,15 @@ test('state store: snapshot ring, sparkline streak, blueprint match, red alert',
         blueprint: { userFloorIndex: 2, blueprintText: preservedCorrection },
     });
     assert.ok(handoff.blueprintXml.includes(preservedCorrection), 'Stage B correction text must reach the main-prose slot verbatim');
-    assert.match(handoff.blueprintXml, /正文须落实已选择的纠偏/);
+    assert.match(handoff.blueprintXml, /因果纠偏方向.*自然落实/);
     const legacyHandoff = buildDirectorSlotParts(highSnap, null, {
         blueprint: { userFloorIndex: 2, blueprintText: preservedCorrection },
         wrappers: { blueprintHeader: '自定义旧版细纲头' },
     });
-    assert.match(legacyHandoff.blueprintXml, /正文须落实已列出的本章纠偏/,
-        'older editable wrappers must retain the correction contract through a mandatory handoff clause');
+    assert.ok(legacyHandoff.blueprintXml.includes('自定义旧版细纲头'),
+        'older editable wrappers keep their custom header without injecting duplicate correction clauses');
+    assert.ok(legacyHandoff.blueprintXml.includes(preservedCorrection),
+        'older editable wrappers still pass the Stage B blueprint text verbatim');
 });
 
 test('director cadence: scheduled updates count finalized assistant turns after the latest note', () => {
@@ -1295,7 +1290,7 @@ await (async () => {
     const { resolveBoundCharacterWorldbookNames, loadCharacterWorldbookBundle } = await import('../src/worldbook-reader.js');
     const { buildArchitectContextBundle, computeArchitectContextFingerprint } = await import('../src/context-builder.js');
     const { createBuiltinPresets, assemblePresetSystemPrompt, PRESET_SCHEMA_VERSION: v130Schema } = await import('../src/prompt-presets.js');
-    assert.equal(v130Schema, 5);
+    assert.equal(v130Schema, 6);
 
     const ctx = {
         characterId: 0,

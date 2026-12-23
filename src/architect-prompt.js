@@ -99,6 +99,13 @@ export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, 
     if (Array.isArray(contextBundle.proseVoiceTelemetry?.alerts) && contextBundle.proseVoiceTelemetry.alerts.length > 0) {
         sections.push(`=== 上章客观读感告警（仅供避坑） ===\n- ${contextBundle.proseVoiceTelemetry.alerts.join(' ｜ ')}`);
     }
+    sections.push([
+        '=== 本章情节取舍 ===',
+        '从已有欲望、关系、权力和未结后果中找本章看点。先推演此刻各方凭已知事实最可能采取什么行动，再安排用户会遇见什么；选与人物和局势最贴合、又能改变读者理解或处境的展开。本轮输入决定起手与用户亲自表达的意图，不限定世界只做日常小事，也不授权改写用户身份、能力、选择或既有关系。',
+        '关键转折必须能沿着已成立的因果走到。设定说明某事可以发生，仍要说明它为何此刻进入这条人物线、谁有依据找到当事人、会承担什么结果。身份与关系决定权限、筹码和反应，语气或示好不会自行改变这些条件。意外、帮助、馈赠、冲突与新人物都可入场；若它们承担关键收获，应由已建立动机、线索或当前行动支撑，并留下相称后果。后台方案是未来可能，不是已经发生的铺垫或本章任务。',
+        '先接住上章尚未结算、且在下一次有效行动前自然会发生的后果，只快进没有活戏的过程。独立线索按各自利益、人物和既有行动路线发展；同场出现不代表彼此相关。交叉时须有双方独立来路与动机、时机依据和各自利益后果。缺少其中任一依据，就分开推进，不用临时解释补出巧合。不要为把审计、伏笔或势力线全部带上而堆场景；一条因果扎实的主线足够，多余问题可明确留待后续。',
+        '本章可以由冲突、交易、试验、追问、亲密互动、关系选择或其他已成立场景承载看点；不要求每章制造人际争执、对手或危机。若现实阻力确实迫使人物选择，就写清选择造成的具体后果；若已有活戏只是氛围、悬念或准备，则沿着它继续到有意义的关系、信息、局势或行动变化，不用新增人物或外部事件冒充结算。远期力量没成熟时可暂缓，当前行为仍应留下与因果相称的变化。亲密与试探承接真实欲望和既有边界，只有人物选择或关系确实变化时才升级。',
+    ].join('\n'));
     if (contextBundle.redAlertXml) {
         const isDigest = String(contextBundle.redAlertXml).includes('<director_audit_digest');
         const requiresCorrectionBridge = requiresChapterCorrectionBridge(contextBundle.redAlertXml);
@@ -108,16 +115,10 @@ export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, 
         if (requiresCorrectionBridge) {
             sections.push([
                 '=== 本章纠偏闭环（A 管宏观诊断；B 只处理本章） ===',
-                'Stage A 的审计结论是问题证据和卷级方向，不是下一章分镜命令。先把其中具体失误与长期方向分开，再对照当前用户输入、人物身份关系、现场事实和最近正文，选择本章真正有因果入口的一至两项具体缺陷，写出本章动作和读者看得见的改善证据。',
+                'Stage A 的审计结论是问题证据和卷级方向，不是下一章分镜命令。先把其中的具体失误与长期方向分开，再对照当前用户输入、人物身份关系、现场事实和最近正文，选择与本章因果入口最贴近的一项作为主要纠偏目标；只有同一条现成因果自然覆盖第二项时才兼顾。其余问题逐项标明暂缓或不适用，不为清空审计清单添场景、人物或新事件。',
                 '本章不可把用户输入平淡当作剧情平淡的理由；输入只决定起手位置与用户亲自表达的意图，仍须由你在成立的因果中安排看点。判断馈赠、机缘或力量来源是否自然，要核对给予者动机、已有铺垫或识别依据、交换与代价、后续关系或风险是否成立；问题在于便利收益没有这些支撑却独自包办人物弧光，不在于馈赠或偶然本身。偶然发现、帮助、教导、招揽和奇物都可作为入口，但必须接出具体因果与人物反应。不得为制造爽点而改写身份、权力关系或既有性格。',
                 '跨卷方向、势力真相或远期兑现若尚无自然入口，本章不得强行兑现；允许明确写“本章无可自然修复事项”，但要说明缺少的因果条件和以后何种已建立事实或新变化构成入口，不能假装已经改善。低权重读者留言中的未来愿望仍可分阶段处理；留言中明确指出的不满意写法属于质量纠偏，不能以“低权重”名义再次原样复发。',
-                '细纲中必须附上这一小段供后续定稿审校逐项核对：',
-                '[本章纠偏核对]',
-                '- 对应审计项与处置：引用 Stage A <director_audit> 的 1.~5. 原编号和具体问题，标明“本章处理/后续铺垫/已由正文解决/本章不适用”并说明理由；不得自造 A1/A2 编号。',
-                '- 当前因果入口：引用本轮输入、现场事实或已建立关系中的实际承接条件。',
-                '- 本章执行变化：说明本章中哪一处人物选择、关系反应、因果推进或信息呈现会改变。',
-                '- 可见验收证据：说明读者能从哪种具体结果确认问题有被修正。',
-                '- 宏观暂缓项与触发条件：只列本章因果未打开的远期事项，并说明以后出现什么已建立事实再推进；无暂缓事项写“无”。若本章确实没有自然入口，则写清原因和具体触发条件，不伪造执行变化或验收证据。',
+                '这类审计是诊断依据，不是逐项清单或下一章剧本。结合本轮输入和现场因果，自然处理最贴近当前行动的问题；若暂时没有入口，就说明缺少的条件，继续推进当前已有戏。让实际人物选择、关系、信息或局势变化承载纠偏，不为证明“已采纳”而添场景、人物或巧合，也不催熟远期收益。',
             ].join('\n'));
         }
     }
@@ -164,7 +165,7 @@ export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, 
     return [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: sections.join('\n\n') },
-        { role: 'system', content: `【宿主最终输出协议｜${responseFormat.toUpperCase()}】\n${formatInstruction}` },
+        { role: 'system', content: `【细纲定稿前取舍】先反查承担本章核心收获的那一幕：抽掉这份预定收获，相关人物还会基于已成立的动机，在此时此地做出同样行动吗？若相遇、转交、放行仅为交付收获而发生，改排这幕，沿本轮已成立的关系或冲突交付真实进展；待收益有来路再兑现。身份、关系或能力的变化也必须由当场行为与既有条件挣到。\n\n【宿主最终输出协议｜${responseFormat.toUpperCase()}】\n${formatInstruction}` },
     ];
 }
 
@@ -185,7 +186,6 @@ export function validateArchitectBlueprint(innerText, rules = {}) {
     const checkPanel = Boolean(rules.blockPanelStats);
     const checkOffscreen = Boolean(rules.blockOffscreenWords);
     const checkProtag = Boolean(rules.blockBareProtag);
-    const requireCorrectionBridge = Boolean(rules.requireCorrectionBridge);
 
     if (!text) {
         issues.push('细纲内容为空');
@@ -214,55 +214,11 @@ export function validateArchitectBlueprint(innerText, rules = {}) {
     if (!lenient && sectionsPresent < 3) {
         issues.push(`缺少核心栏位（${sectionsPresent}/${ARCHITECT_SECTION_MARKERS.length}，缺失：${missingSections.join('、')}）`);
     }
-    if (requireCorrectionBridge) {
-        const correctionLabels = [
-            '[本章纠偏核对]',
-            '对应审计项与处置：',
-            '当前因果入口：',
-            '本章执行变化：',
-            '可见验收证据：',
-            '宏观暂缓项与触发条件：',
-        ];
-        const missingCorrectionLabels = correctionLabels.filter(label => !text.includes(label));
-        if (missingCorrectionLabels.length > 0) {
-            issues.push(`本章纠偏闭环不完整（缺失：${missingCorrectionLabels.join('、')}）`);
-        } else {
-            const fieldValue = label => {
-                const start = text.indexOf(label) + label.length;
-                return text.slice(start).split(/\r?\n/, 1)[0].trim();
-            };
-            const auditDisposition = fieldValue('对应审计项与处置：');
-            const currentEntry = fieldValue('当前因果入口：');
-            const executionChange = fieldValue('本章执行变化：');
-            const visibleEvidence = fieldValue('可见验收证据：');
-            const deferredItems = fieldValue('宏观暂缓项与触发条件：');
-            const hasLinkedAuditDisposition = auditDisposition.split(/\r?\n/).some(line => (
-                /^\s*(?:[-*]\s*)?(?:\*\*)?\[?([1-5])[.．、]\]?(?:\*\*)?\s*.+(?:本章处理|后续铺垫|已由正文解决|本章不适用)/.test(line)
-            ));
-            if (!hasLinkedAuditDisposition) {
-                issues.push('纠偏核对须引用 Stage A 1.~5. 审计编号并为相关问题标明处置');
-            }
-            const noNaturalEntry = /本章无可自然修复事项|本章无自然入口/.test(executionChange);
-            const hasCurrentCorrection = [currentEntry, executionChange, visibleEvidence].every(value => value.length >= 4)
-                && !/^(无|不适用|待定|略|同上)[。；;，,]?$/i.test(visibleEvidence);
-            if (noNaturalEntry) {
-                const explainsMissingCause = /缺少|尚未|未建立|未出现|没有|不存在|未形成|不足/.test(currentEntry);
-                const namesConcreteTrigger = /(?:后续|以后|当|待).{0,40}(?:出现|建立|形成|发生|确认|解锁|触发)/.test(deferredItems);
-                if (currentEntry.length < 8 || !explainsMissingCause || deferredItems.length < 8 || !namesConcreteTrigger) {
-                    issues.push('暂缓本章纠偏时须说明因果阻碍，并给出可执行的后续触发条件');
-                }
-            } else if (!hasCurrentCorrection) {
-                issues.push('本章纠偏须写明因果入口、执行变化和读者可见证据；无自然入口时须明确说明并记录触发条件');
-            }
-        }
-    }
-
     return {
         ok: issues.length === 0,
         issues,
         sectionsPresent,
         sectionsTotal: ARCHITECT_SECTION_MARKERS.length,
-        correctionBridgeRequired: requireCorrectionBridge,
     };
 }
 
@@ -330,7 +286,6 @@ export function parseArchitectResponse(rawContent, { reasoningText = '', rules =
         reasoningText: String(reasoningText ?? '').trim(),
         sectionsPresent: check.sectionsPresent,
         sectionsTotal: check.sectionsTotal,
-        correctionBridgeRequired: check.correctionBridgeRequired,
         chars: blueprintText.length,
     };
 }

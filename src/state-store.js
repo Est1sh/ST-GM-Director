@@ -7,7 +7,7 @@
 
 import { edition } from './edition.js';
 
-export const APP_VERSION = '1.4.8';
+export const APP_VERSION = '1.5.0';
 export const STATE_SCHEMA_VERSION = 2;
 export const SETTINGS_KEY = edition.settingsKey;
 export const METADATA_KEY = SETTINGS_KEY;
@@ -531,7 +531,8 @@ export function extractSpoilerFreeRedAlert(snapshot, {
         : { scores: [], declineSteps: 0, delta: 0, declining: false };
     const trendScores = Array.isArray(trend.scores) ? trend.scores : [];
     const isDeclining = trend.declining === true && Number(trend.declineSteps) > 0;
-    const isRed = (score !== null && score <= 5) || risk === '高' || consecutiveLowCount >= 2 || isDeclining;
+    const isSignificantDecline = isDeclining && (Number(trend.declineSteps) >= 2 || (score !== null && score <= 6));
+    const isRed = (score !== null && score <= 5) || risk === '高' || consecutiveLowCount >= 2 || isSignificantDecline;
     const needsVisibleCorrection = score !== null && score <= 6;
     if (resolvedMode === 'auto' && !isRed && !needsVisibleCorrection) return '';
 
@@ -540,8 +541,8 @@ export function extractSpoilerFreeRedAlert(snapshot, {
         .replace(/<\/?director_audit\b[^>]*>/gi, '')
         .trim();
 
-    const maxItem = resolvedMode === 'always' ? 5 : 3;
-    const maxChars = resolvedMode === 'always' ? 2200 : 850;
+    const maxItem = resolvedMode === 'always' || isRed || needsVisibleCorrection ? 5 : 3;
+    const maxChars = resolvedMode === 'always' || isRed || needsVisibleCorrection ? 2200 : 850;
     let excerpt = '';
     if (rawAudit) {
         const itemRe = /(?:^|\n)\s*([1-5])\s*[.．、][^\n]*(?:\n(?![ \t]*[1-5]\s*[.．、])[^\n]*)*/g;
@@ -561,7 +562,7 @@ export function extractSpoilerFreeRedAlert(snapshot, {
     const riskTag = risk || (isRed ? '高' : '低');
     const streakNote = consecutiveLowCount >= 2 ? `（已连续 ${consecutiveLowCount} 轮低分预警）` : '';
     const trendTag = trendScores.length > 1
-        ? ` ｜ 近期评分 ${trendScores.slice(0, 4).reverse().join('→')}/10${isDeclining ? `（连续下滑 ${trend.declineSteps} 次，共 ${trend.delta} 分）` : ''}`
+        ? ` ｜ 近期评分 ${trendScores.slice(0, 4).reverse().join('→')}/10${isSignificantDecline ? `（连续下滑 ${trend.declineSteps} 次，共 ${trend.delta} 分）` : ''}`
         : '';
 
     if (!isRed) {
@@ -569,7 +570,7 @@ export function extractSpoilerFreeRedAlert(snapshot, {
             ? '【上轮客观审校摘要 · 仅含已落盘正文评估，不含后台底牌】：上一轮尚有明确可修缺口，不得称为运行顺畅或把问题缩成微调；本轮按当前因果选择能落实的一步，并说明宏观项如何保留。'
             : '【上轮客观审校摘要 · 仅含已落盘正文评估，不含后台底牌】：上一轮整体表现稳定；保留已成立的亮点，同时据实处理审校点，不推定所有问题都已解决。';
         return [
-            `<director_audit_digest score="${score ?? ''}" risk="${riskTag}" streak="${consecutiveLowCount}" trend="${isDeclining ? 'declining' : 'stable'}">`,
+            `<director_audit_digest score="${score ?? ''}" risk="${riskTag}" streak="${consecutiveLowCount}" trend="${isSignificantDecline ? 'declining' : 'stable'}">`,
             `${digestHeader}\n评分：${scoreTag} ｜ 弃坑风险：${riskTag}${streakNote}${trendTag}`,
             excerpt || '上一轮整体节奏与质量良好，暂无额外结构瑕疵记录。',
             '</director_audit_digest>',
@@ -580,7 +581,7 @@ export function extractSpoilerFreeRedAlert(snapshot, {
         || '【上轮结构诊断红警 · 仅含已落盘结构诊断，不含后台底牌】：本轮质量出现原地打转、单边换皮空转或门缝早停倾向；请在本轮推进中交付肉眼可见的状态变化与有效阅读收获。若当前用户意向指向放松日常、关系升温或亲密互动，则顺势把关系与世界质感写活，不强塞外部突袭。';
 
     return [
-        `<director_red_alert score="${score ?? ''}" risk="${riskTag}" streak="${consecutiveLowCount}" trend="${isDeclining ? 'declining' : 'stable'}">`,
+        `<director_red_alert score="${score ?? ''}" risk="${riskTag}" streak="${consecutiveLowCount}" trend="${isSignificantDecline ? 'declining' : 'stable'}">`,
         `${headerNote}\n评分：${scoreTag} ｜ 弃坑风险：${riskTag}${streakNote}${trendTag}\n评分照实记录，禁止为达成目标抬高分数。本章必须依据审校实证修正可由当前因果承接的问题；宏观方向可以留待 Stage A 滚动更新，但不得把下滑归咎于输入平淡或用户没有替故事安排剧情。`,
         excerpt || '上轮正文出现重复桥段、单边换皮空转或门缝停笔；本轮须打破原地打转，交付真实状态跃迁。',
         '</director_red_alert>',
@@ -629,12 +630,10 @@ export function buildDirectorSlotParts(snapshot, bookTelemetry = null, {
         const floorAttr = Number.isInteger(blueprint.userFloorIndex) ? ` floor="${blueprint.userFloorIndex}"` : '';
         const wordAttr = blueprint.targetWordLabel ? ` target="${String(blueprint.targetWordLabel).replace(/"/g, '')}"` : '';
         const blueprintHeader = String(wrappers.blueprintHeader || '').trim()
-            || '【单章细纲精排 · 灵活共创骨架】① 优先演透贴合当前核心看点与主副相的折光、阶段收获与章末余韵；② 细纲中的 [本章纠偏核对] 是本章质量目标与因果约束，正文须落实已选择的纠偏及其可见证据；只有硬事实、用户当轮明确行动或经核对确实不存在的因果入口构成冲突时，才可调整。调整时须在正文审校中说明具体冲突，并保留暂缓原因与触发条件；③ 若细纲存在硬事实冲突、误透 [1.] 底牌、节奏错位、硬造低格局冲突、强压用户选择，以及角色 OOC/性格塌缩、无硬因果跳过关系阶段、位格倒置、强行让弱势方主导高位者或曲解用户实际意向，主模型保留否决与调整权（须保持 ΔState≠0）；④ 依目标篇幅弹性压缩过渡段，保留临场发挥空间。';
-        const correctionHandoff = '[本章纠偏核对] 如细纲包含此段，正文须落实已列出的本章纠偏和可见证据；仅当硬事实、用户当轮明确行动或确实缺少因果入口构成冲突时调整，并在正文审校说明具体冲突及暂缓触发条件。角色身份、权力关系、既有人格和用户实际意向始终是硬约束。';
+            || '【单章细纲精排 · 灵活共创骨架】① 优先演透贴合当前核心看点与主副相的折光、阶段收获与章末余韵；② 若细纲包含针对上轮审校的因果纠偏方向，正文在尊重硬事实与用户当轮明确行动的前提下自然落实，不为迎合清单生造场景或巧合；③ 若细纲存在硬事实冲突、误透 [1.] 底牌、节奏错位、硬造低格局冲突、强压用户选择、角色 OOC/性格塌缩、无硬因果跳过关系阶段、位格倒置、强行让弱势方主导高位者或曲解用户实际意向，主模型保留 100% 否决与调整权（须保持 ΔState≠0）；④ 依目标篇幅弹性压缩过渡段，保留临场发挥空间。';
         blueprintXml = [
             `<chapter_blueprint source="chapter_architect"${floorAttr}${wordAttr}>`,
             blueprintHeader,
-            correctionHandoff,
             rawBlueprintInner,
             '</chapter_blueprint>',
         ].join('\n');
