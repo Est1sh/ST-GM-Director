@@ -210,7 +210,7 @@ export function computeProseVoiceTelemetry(chat = [], {
         alerts.push(`重复 18 字起头段落 ${duplicatePrefixHits} 处`);
     }
     if (pureChars >= 3000 && dialogueSharePct < 45 && unquotedI <= 1 && narrExclPer1k < 0.8) {
-        alerts.push(`声口偏干扁（无引号“我”=${unquotedI}，旁白感叹脉冲=${narrExclPer1k}/千字）`);
+        alerts.push(`声口偏干扁（纯内心无引号“我”=${unquotedI}，旁白感叹脉冲=${narrExclPer1k}/千字；严禁将“我”塞入动作/站位/视线/引号外语言描写）`);
     }
     if (pureChars >= 3000 && shortBeatPct < 15) {
         alerts.push(`短冲击拍偏少（<25字仅 ${shortBeatPct}%，均段 ${avgParaChars} 字）`);
@@ -220,7 +220,7 @@ export function computeProseVoiceTelemetry(chat = [], {
         '<prose_voice_telemetry readonly="true">',
         `【最新定稿楼层 #${targetIdx} 客观文风与剪辑遥测（纯读感参照，非硬指标）】`,
         `- 净字数/段落：${pureChars.toLocaleString('en-US')} 字 / ${paraCount} 段 ｜ 均段 ${avgParaChars} 字（最长 ${maxParaChars}）｜ 短拍 ${shortBeatPct}% ｜ ≥120字长砖 ${longBricks120Count} 段`,
-        `- 对白与声口：对白占比 ${dialogueSharePct}% / 均句 ${avgQuoteChars} 字（${quoteCount} 句）｜ 旁白感叹 ${narrExclPer1k}/千字 ｜ 无引号“我”=${unquotedI} ｜ 暖:冷词=${warmHits}:${coldHits}`,
+        `- 对白与声口：对白占比 ${dialogueSharePct}% / 均句 ${avgQuoteChars} 字（${quoteCount} 句）｜ 旁白感叹 ${narrExclPer1k}/千字 ｜ 纯内心无引号“我”=${unquotedI}（禁入动作/语言标签） ｜ 暖:冷词=${warmHits}:${coldHits}`,
         `- 剪辑与硬痕：货币提及 ${moneyMentions} 处 ｜ 劳作词 ${choreHits} 处（蒙太奇=${hasMontageSkip ? '有' : '无'}）｜ 重复起头=${duplicatePrefixHits} ｜ 成对路人=${bystanderPairHits}`,
         alerts.length > 0 ? `- 【提示】${alerts.join(' ｜ ')}` : '- 【提示】无明显剪辑或声口告警',
         '</prose_voice_telemetry>',

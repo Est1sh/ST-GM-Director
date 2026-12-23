@@ -7,7 +7,7 @@
 
 import { edition } from './edition.js';
 
-export const APP_VERSION = '1.5.4';
+export const APP_VERSION = '1.5.5';
 export const STATE_SCHEMA_VERSION = 2;
 export const SETTINGS_KEY = edition.settingsKey;
 export const METADATA_KEY = SETTINGS_KEY;
