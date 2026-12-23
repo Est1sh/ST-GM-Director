@@ -834,9 +834,9 @@ function renderPipelineStatus() {
     }
     const snapshot = latestAssistant >= 0
         ? listSnapshots(ctx?.chatMetadata).find(item =>
-            item.floorIndex === latestAssistant
-            && item.swipeId === normalizeSwipeId(chat[latestAssistant])
-            && (!item.messageFingerprint || item.messageFingerprint === computeMessageFingerprint(chat[latestAssistant]?.mes)))
+            item.stale !== true
+            && item.floorIndex === latestAssistant
+            && item.swipeId === normalizeSwipeId(chat[latestAssistant]))
         : null;
     const priorSnapshot = latestAssistant >= 0
         ? resolveActiveSnapshot({
@@ -4544,12 +4544,10 @@ function matchingSnapshotExists(ctx, floorIndex) {
     const message = ctx?.chat?.[floorIndex];
     if (!message) return false;
     const swipeId = normalizeSwipeId(message);
-    const fingerprint = computeMessageFingerprint(message.mes);
     return listSnapshots(ctx.chatMetadata).some(snapshot =>
         snapshot.stale !== true
         && snapshot.floorIndex === floorIndex
-        && snapshot.swipeId === swipeId
-        && (!snapshot.messageFingerprint || snapshot.messageFingerprint === fingerprint));
+        && snapshot.swipeId === swipeId);
 }
 
 function queueAutoDirectorRun({ delayMs = 900, recoverLatest = false, rewriteSettled = false } = {}) {
