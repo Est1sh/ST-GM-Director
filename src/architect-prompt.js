@@ -3,7 +3,7 @@
  */
 
 import { assemblePresetSystemPrompt, getActivePromptPreset } from './prompt-presets.js';
-import { buildResponseFormatInstruction, extractTolerantXmlTag, normalizeResponseFormat, parseArchitectJson } from './response-format.js';
+import { buildResponseFormatInstruction, extractTolerantXmlTag, normalizeResponseFormat, parseArchitectJson, scrubXmlForJsonPrompt } from './response-format.js';
 
 const ARCHITECT_REFUSAL_RE = /(?:抱歉[，,\s]*我无法|我不能(?:满足|协助|生成|提供|撰写)|作为(?:一名|一个)?\s*(?:AI|人工智能|语言模型)|无法(?:满足|处理|生成).{0,16}(?:请求|内容|安全|政策)|I['’]?m\s+sorry,?\s+I\s+can(?:not|'t)|I\s+cannot\s+(?:fulfill|comply|assist|generate|create)|As\s+an\s+AI\b|violates?\s+(?:my|our|the)\s+(?:safety|content|usage)\s+polic)/i;
 const ARCHITECT_HOLLOW_RE = /(?:(?:内容|剧情|方案|结果|细节|后续)待定(?=[，。；\n\s]|$)|^待定(?=[，。；\n\s]|$)|同上|此处略|敬请期待|继续深锁|请自行补充|\bTBD\b|\bTODO\b|placeholder)/im;
@@ -68,11 +68,15 @@ export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, 
     const maxBp = bpRange.max;
     const isAutopilot = settings.narrativeMode === 'autopilot';
     const responseFormat = normalizeResponseFormat(settings.responseFormat);
+    const isJson = responseFormat !== 'xml';
     let systemPrompt = isAutopilot ? `${baseSystemPrompt}\n${AUTOPILOT_STAGE_B_OVERRIDE}` : baseSystemPrompt;
+    if (isJson) systemPrompt = scrubXmlForJsonPrompt(systemPrompt);
     const formatInstruction = buildResponseFormatInstruction('B', responseFormat);
 
     const sections = [
-        `【任务模式：单章细纲精排 STAGE B】请仅针对接下来这一单章，输出约 ${minBp}~${maxBp} 字紧凑纯骨架 <chapter_blueprint>...</chapter_blueprint>（不给过往章节打分、不重写全卷大纲、不透传后台底牌）。`,
+        isJson
+            ? `【任务模式：单章细纲精排 STAGE B】请仅针对接下来这一单章，在 JSON 字段 chapter_blueprint 中输出约 ${minBp}~${maxBp} 字紧凑纯骨架（不给过往章节打分、不重写全卷大纲、不透传后台底牌）。`
+            : `【任务模式：单章细纲精排 STAGE B】请仅针对接下来这一单章，输出约 ${minBp}~${maxBp} 字紧凑纯骨架 <chapter_blueprint>...</chapter_blueprint>（不给过往章节打分、不重写全卷大纲、不透传后台底牌）。`,
     ];
 
     const wr = contextBundle.targetWordRange;
@@ -94,7 +98,7 @@ export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, 
         );
     }
     if (contextBundle.bookTelemetry?.formattedXml) {
-        sections.push(contextBundle.bookTelemetry.formattedXml);
+        sections.push(isJson ? scrubXmlForJsonPrompt(contextBundle.bookTelemetry.formattedXml) : contextBundle.bookTelemetry.formattedXml);
     }
     if (Array.isArray(contextBundle.proseVoiceTelemetry?.alerts) && contextBundle.proseVoiceTelemetry.alerts.length > 0) {
         sections.push(`=== 上章客观读感告警（仅供避坑） ===\n- ${contextBundle.proseVoiceTelemetry.alerts.join(' ｜ ')}`);
@@ -109,9 +113,10 @@ export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, 
     if (contextBundle.redAlertXml) {
         const isDigest = String(contextBundle.redAlertXml).includes('<director_audit_digest');
         const requiresCorrectionBridge = requiresChapterCorrectionBridge(contextBundle.redAlertXml);
+        const alertBody = isJson ? scrubXmlForJsonPrompt(contextBundle.redAlertXml) : contextBundle.redAlertXml;
         sections.push(isDigest
-            ? `=== 上轮客观审校摘要（${requiresCorrectionBridge ? '保留已验证优点，并为明确缺陷建立本章纠偏闭环' : '保持优点，按证据处理审校点'}） ===\n${contextBundle.redAlertXml}`
-            : `=== 上轮红警提醒（仅供结构破冰，严禁破坏放松/亲密意向） ===\n${contextBundle.redAlertXml}`);
+            ? `=== 上轮客观审校摘要（${requiresCorrectionBridge ? '保留已验证优点，并为明确缺陷建立本章纠偏闭环' : '保持优点，按证据处理审校点'}） ===\n${alertBody}`
+            : `=== 上轮红警提醒（仅供结构破冰，严禁破坏放松/亲密意向） ===\n${alertBody}`);
         if (requiresCorrectionBridge) {
             sections.push([
                 '=== 本章纠偏闭环（A 管宏观诊断；B 只处理本章） ===',
@@ -124,12 +129,14 @@ export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, 
     }
     if (contextBundle.macroDirectorText) {
         const m = contextBundle.macroMeta;
+        const dirLabel = isJson ? 'gm_director 宏观笔记' : '<gm_director>';
         const head = m
-            ? `当前宏观 <gm_director>（基于 #${m.floorIndex} 楼，裁决 ${m.verdict}，评分 ${m.appealScore ?? '未评'}）`
-            : '当前宏观 <gm_director>';
-        sections.push(`=== ${head}（[1.] 仅供保一致，禁透传至前台明揭） ===\n${contextBundle.macroDirectorText}`);
+            ? `当前宏观 ${dirLabel}（基于 #${m.floorIndex} 楼，裁决 ${m.verdict}，评分 ${m.appealScore ?? '未评'}）`
+            : `当前宏观 ${dirLabel}`;
+        const dirBody = isJson ? scrubXmlForJsonPrompt(contextBundle.macroDirectorText) : contextBundle.macroDirectorText;
+        sections.push(`=== ${head}（[1.] 仅供保一致，禁透传至前台明揭） ===\n${dirBody}`);
     } else {
-        sections.push('=== 当前宏观 <gm_director> ===\n（尚无宏观笔记，请直接基于设定与本轮输入精排本章细纲）');
+        sections.push(`=== 当前宏观 ${isJson ? 'gm_director 宏观笔记' : '<gm_director>'} ===\n（尚无宏观笔记，请直接基于设定与本轮输入精排本章细纲）`);
     }
     if (contextBundle.cardSummary) {
         sections.push(`=== 当前角色/世界卡摘要 ===\n${contextBundle.cardSummary}`);
@@ -148,12 +155,12 @@ export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, 
         sections.push(`=== 最近已定稿正文脉络（楼层：${contextBundle.history.includedFloors.join(', ')}） ===\n${contextBundle.history.text}`);
     }
     if (contextBundle.readerFeedbackXml) {
-        sections.push(contextBundle.readerFeedbackXml);
+        sections.push(isJson ? scrubXmlForJsonPrompt(contextBundle.readerFeedbackXml) : contextBundle.readerFeedbackXml);
     }
 
     if (isAutopilot) {
         sections.push(
-            '=== 本轮任务提醒：半托管连载模式已启用 ===\n请按系统尾段【半托管连载】协议优先承接 <gm_director>[1.] 当前待拍节点（严守 [1.] 底牌零剧透），把下方用户输入作执行微调；若明显改道则以用户输入优先并在 [章末落点] 标注偏航待修订。',
+            `=== 本轮任务提醒：半托管连载模式已启用 ===\n请按系统尾段【半托管连载】协议优先承接 ${isJson ? 'gm_director 宏观笔记' : '<gm_director>'}[1.] 当前待拍节点（严守 [1.] 底牌零剧透），把下方用户输入作执行微调；若明显改道则以用户输入优先并在 [章末落点] 标注偏航待修订。`,
         );
     }
 
@@ -254,14 +261,21 @@ export function parseArchitectResponse(rawContent, { reasoningText = '', rules =
         throw err;
     }
     let blueprintText = '';
+    const warnings = [];
     if (normalizeResponseFormat(responseFormat) !== 'xml') {
         try {
             blueprintText = parseArchitectJson(unwrapped).trim();
         } catch (error) {
-            const err = new Error(`JSON 回复结构无效（${error.message}）`);
-            err.isValidationError = true;
-            err.issues = [error.message];
-            throw err;
+            const fallbackXml = extractTolerantXmlTag(unwrapped, 'chapter_blueprint');
+            if (fallbackXml.found && fallbackXml.content.trim()) {
+                blueprintText = fallbackXml.content.trim();
+                warnings.push('JSON 模式收到 XML 细纲，已自动兜底提取');
+            } else {
+                const err = new Error(`JSON 回复结构无效（${error.message}）`);
+                err.isValidationError = true;
+                err.issues = [error.message];
+                throw err;
+            }
         }
     }
     const xmlBlueprint = normalizeResponseFormat(responseFormat) === 'xml'
@@ -287,6 +301,7 @@ export function parseArchitectResponse(rawContent, { reasoningText = '', rules =
         sectionsPresent: check.sectionsPresent,
         sectionsTotal: check.sectionsTotal,
         chars: blueprintText.length,
+        warnings,
     };
 }
 

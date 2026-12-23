@@ -5,7 +5,7 @@
 
 import { VERDICTS } from './state-store.js';
 import { assemblePresetSystemPrompt, getActivePromptPreset } from './prompt-presets.js';
-import { buildResponseFormatInstruction, extractTolerantXmlTag, normalizeResponseFormat, parseDirectorJson } from './response-format.js';
+import { buildResponseFormatInstruction, extractTolerantXmlTag, normalizeResponseFormat, parseDirectorJson, scrubXmlForJsonPrompt } from './response-format.js';
 
 export const DIRECTOR_SECTION_DEFS = Object.freeze([
     { num: 1, label: '后台深锁·卷级主支线与三层钩子', minChars: 100 },
@@ -60,14 +60,22 @@ export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, p
     const baseSystemPrompt = assemblePresetSystemPrompt(activePreset, 'stageA');
     const isAutopilot = settings.narrativeMode === 'autopilot';
     const responseFormat = normalizeResponseFormat(settings.responseFormat);
+    const isJson = responseFormat !== 'xml';
     let systemPrompt = isAutopilot ? `${baseSystemPrompt}\n${AUTOPILOT_STAGE_A_OVERRIDE}` : baseSystemPrompt;
+    if (isJson) systemPrompt = scrubXmlForJsonPrompt(systemPrompt);
     const formatInstruction = buildResponseFormatInstruction('A', responseFormat);
 
-    const modeNoteMap = {
-        genesis: '【任务模式：开局预推 GENESIS】请依据角色卡、世界书与已有开篇正文，搭建首份实心、立体、零空壳的 <gm_director>（含外部自主势力 + [X/Y] 时钟 + 主支线与长中短钩子；空白开局给中性起步分）。',
-        rebuild: '【任务模式：强制整份推倒重构 FULL_REBUILD】请彻底审视上一轮笔记与近章正文，丢弃无聊、空壳或重复的旧构思，强制输出 <rebuild_verdict>FULL_REBUILD</rebuild_verdict> 并重建一份高上限的新 <gm_director>。',
-        auto: '【任务模式：定稿后常规演进与自由重构】请冷眼审视刚定稿的最新楼层与近章脉络：健康则 KEEP_EVOLVE，局部失衡则 PARTIAL_REWORK，空壳/重复/偏航则果断 FULL_REBUILD。',
-    };
+    const modeNoteMap = isJson
+        ? {
+            genesis: '【任务模式：开局预推 GENESIS】请依据角色卡、世界书与已有开篇正文，在 JSON 字段 gm_director 中搭建首份实心、立体、零空壳的宏观导演笔记（含外部自主势力 + [X/Y] 时钟 + 主支线与长中短钩子；空白开局给中性起步分）。',
+            rebuild: '【任务模式：强制整份推倒重构 FULL_REBUILD】请彻底审视上一轮笔记与近章正文，丢弃无聊、空壳或重复的旧构思，强制将 rebuild_verdict 设为 FULL_REBUILD 并重建一份高上限的新 gm_director 导演笔记。',
+            auto: '【任务模式：定稿后常规演进与自由重构】请冷眼审视刚定稿的最新楼层与近章脉络：健康则 KEEP_EVOLVE，局部失衡则 PARTIAL_REWORK，空壳/重复/偏航则果断 FULL_REBUILD。',
+        }
+        : {
+            genesis: '【任务模式：开局预推 GENESIS】请依据角色卡、世界书与已有开篇正文，搭建首份实心、立体、零空壳的 <gm_director>（含外部自主势力 + [X/Y] 时钟 + 主支线与长中短钩子；空白开局给中性起步分）。',
+            rebuild: '【任务模式：强制整份推倒重构 FULL_REBUILD】请彻底审视上一轮笔记与近章正文，丢弃无聊、空壳或重复的旧构思，强制输出 <rebuild_verdict>FULL_REBUILD</rebuild_verdict> 并重建一份高上限的新 <gm_director>。',
+            auto: '【任务模式：定稿后常规演进与自由重构】请冷眼审视刚定稿的最新楼层与近章脉络：健康则 KEEP_EVOLVE，局部失衡则 PARTIAL_REWORK，空壳/重复/偏航则果断 FULL_REBUILD。',
+        };
     const sections = [modeNoteMap[contextBundle.mode] || modeNoteMap.auto];
 
     if (contextBundle.openingPhase === true || contextBundle.mode === 'genesis') {
@@ -77,10 +85,10 @@ export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, p
         );
     }
     if (contextBundle.bookTelemetry?.formattedXml) {
-        sections.push(contextBundle.bookTelemetry.formattedXml);
+        sections.push(isJson ? scrubXmlForJsonPrompt(contextBundle.bookTelemetry.formattedXml) : contextBundle.bookTelemetry.formattedXml);
     }
     if (contextBundle.proseVoiceTelemetry?.formattedXml) {
-        sections.push(contextBundle.proseVoiceTelemetry.formattedXml);
+        sections.push(isJson ? scrubXmlForJsonPrompt(contextBundle.proseVoiceTelemetry.formattedXml) : contextBundle.proseVoiceTelemetry.formattedXml);
     }
     const rawPrevScore = contextBundle.previousMeta?.appealScore;
     const hasPrevScore = rawPrevScore != null && String(rawPrevScore).trim() !== '';
@@ -88,7 +96,9 @@ export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, p
     const lowStreak = Number(contextBundle.consecutiveLowCount) || 0;
     if ((hasPrevScore && Number.isFinite(prevScore) && prevScore <= 5) || lowStreak >= 1) {
         sections.push(
-            `【连续低分重构红警】：上一轮看点分已低至 ${Number.isFinite(prevScore) ? `${prevScore}/10` : '≤5/10'}（连续低分计次：${Math.max(1, lowStreak)}）。若本轮仍停在 ≤5/10 的原地打转状态，必须裁决 <rebuild_verdict>FULL_REBUILD</rebuild_verdict> 整盘换血重塑。`,
+            isJson
+                ? `【连续低分重构红警】：上一轮看点分已低至 ${Number.isFinite(prevScore) ? `${prevScore}/10` : '≤5/10'}（连续低分计次：${Math.max(1, lowStreak)}）。若本轮仍停在 ≤5/10 的原地打转状态，必须将 rebuild_verdict 设为 FULL_REBUILD 整盘换血重塑。`
+                : `【连续低分重构红警】：上一轮看点分已低至 ${Number.isFinite(prevScore) ? `${prevScore}/10` : '≤5/10'}（连续低分计次：${Math.max(1, lowStreak)}）。若本轮仍停在 ≤5/10 的原地打转状态，必须裁决 <rebuild_verdict>FULL_REBUILD</rebuild_verdict> 整盘换血重塑。`,
         );
     } else if (hasPrevScore && Number.isFinite(prevScore) && prevScore <= 6) {
         sections.push(
@@ -122,12 +132,14 @@ export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, p
     sections.push('卷级纠偏：若成稿暴露关键缺陷，把方向写成“应改变的叙事结果及其成立条件”，并说明读者届时能从什么变化看出改善。区分需要调整的长线与已经成立、应保留的部分。兑现窗口是叙事条件成熟的时段，不等于要求下一章引入陌生事件或兑现收益。');
     if (contextBundle.previousDirectorText) {
         const meta = contextBundle.previousMeta;
+        const dirLabel = isJson ? 'gm_director 宏观笔记' : '<gm_director>';
         const label = meta
-            ? `上一版 <gm_director>（基于 #${meta.floorIndex} 楼 Swipe #${meta.swipeId}，上轮裁决 ${meta.verdict}，评分 ${meta.appealScore ?? '未评'}）`
-            : '上一版 <gm_director>';
-        sections.push(`=== ${label}（非圣旨，可随时重构） ===\n${contextBundle.previousDirectorText}`);
+            ? `上一版 ${dirLabel}（基于 #${meta.floorIndex} 楼 Swipe #${meta.swipeId}，上轮裁决 ${meta.verdict}，评分 ${meta.appealScore ?? '未评'}）`
+            : `上一版 ${dirLabel}`;
+        const prevBody = isJson ? scrubXmlForJsonPrompt(contextBundle.previousDirectorText) : contextBundle.previousDirectorText;
+        sections.push(`=== ${label}（非圣旨，可随时重构） ===\n${prevBody}`);
     } else {
-        sections.push('=== 上一版 <gm_director> ===\n（无历史笔记，本轮首次搭建）');
+        sections.push(`=== 上一版 ${isJson ? 'gm_director 宏观笔记' : '<gm_director>'} ===\n（无历史笔记，本轮首次搭建）`);
     }
     if (contextBundle.history?.text) {
         sections.push(`=== 最近已定稿正文脉络（楼层：${contextBundle.history.includedFloors.join(', ')}） ===\n${contextBundle.history.text}`);
@@ -135,7 +147,7 @@ export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, p
         sections.push('=== 最近已定稿正文脉络 ===\n（尚无已定稿正文，请基于开局设定预推）');
     }
     if (contextBundle.readerFeedbackXml) {
-        sections.push(contextBundle.readerFeedbackXml);
+        sections.push(isJson ? scrubXmlForJsonPrompt(contextBundle.readerFeedbackXml) : contextBundle.readerFeedbackXml);
     }
     if (isAutopilot) {
         sections.push(
@@ -234,6 +246,7 @@ export function parseAndValidateDirectorResponse(rawText, {
     const requiredTags = ['rebuild_verdict', 'appeal_score', 'dropoff_risk', 'director_audit', 'gm_director'];
     const extracted = {};
     const issues = [];
+    const fallbackWarnings = [];
     const fr = String(finishReason || '').trim().toLowerCase();
     const rLen = String(reasoningText ?? '').trim().length;
     const maxLabel = Number.isFinite(Number(maxTokens)) && Number(maxTokens) > 0 ? String(Math.floor(Number(maxTokens))) : '当前';
@@ -246,7 +259,22 @@ export function parseAndValidateDirectorResponse(rawText, {
             extracted.director_audit = value.director_audit;
             extracted.gm_director = value.gm_director;
         } catch (error) {
-            throw new DirectorValidationError(`JSON 回复结构无效（${error.message}）`, [error.message]);
+            const xmlExtracted = {};
+            for (const tag of requiredTags) {
+                xmlExtracted[tag] = extractTolerantXmlTag(raw, tag, requiredTags);
+            }
+            const hasXmlFallback = xmlExtracted.gm_director.found
+                && xmlExtracted.gm_director.content.trim().length > 0
+                && (lenient || xmlExtracted.director_audit.found || xmlExtracted.appeal_score.found);
+            if (hasXmlFallback) {
+                for (const tag of requiredTags) {
+                    if (!xmlExtracted[tag].found && !lenient) issues.push(`未找到 <${tag}> 标签内容`);
+                    extracted[tag] = xmlExtracted[tag].content;
+                }
+                fallbackWarnings.push('JSON 模式收到 XML 导演响应，已自动兜底提取');
+            } else {
+                throw new DirectorValidationError(`JSON 回复结构无效（${error.message}）`, [error.message]);
+            }
         }
     } else for (const tag of requiredTags) {
         const extractedTag = extractTolerantXmlTag(raw, tag, requiredTags);
@@ -357,7 +385,7 @@ export function parseAndValidateDirectorResponse(rawText, {
         verdict,
         appealScore,
         dropoffRisk,
-        warnings: [],
+        warnings: fallbackWarnings,
     };
 }
 

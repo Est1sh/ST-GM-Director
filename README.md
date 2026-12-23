@@ -6,6 +6,13 @@
 
 ---
 
+## 1.5.3 使用说明
+
+- 修复 Stage A XML 解析 bug：当 `<director_audit>` 或 `<gm_director>` 正文内部顺口提及 `<gm_director>` 标签名时，`extractTolerantXmlTag` 不再误选未闭合的尾部片段覆盖真正的闭合块（闭合块严格优先）。
+- 修复 `full_serialized` 预设 Stage A / Stage B 首尾残留的 4 个多余反引号，并将 `PRESET_SCHEMA_VERSION` 升级到 `7`（未手动修改的内置预设自动刷新，自定义预设不受影响）。
+- 彻底修复 JSON 模式（`json` / `json_object`）与 XML 标签冲突问题：删除输出指令里的 XML 自矛盾说明，出站时按 `scrubXmlForJsonPrompt` 清洗系统提示词与历史上下文中的协议 XML 锚点（不改动导入预设原件），并在模型仍返回完整 XML 时自动容错兜底提取并记录 `warnings`。
+- 明确主模型在 `blueprintHeader` / `directorHeader` 中对平庸套路设计同样享有 100% 否决、改写与推翻权。
+
 ## 1.5.2 使用说明
 
 - 修复「防截断工具通道（`tool_transport`）/ 外部工具破限插件」与 JSON 输出模式联用时容易报「未找到 JSON 对象」的问题：流式与非流式在 `finish_reason: "tool_calls"` 或附带前言/掩护短文时不再丢弃 `tool_calls` 参数；`tool_transport` 工具说明按 `responseFormat` 自适应（JSON 模式不再催 XML 标签）；拆壳器兼容 `{"response": {...}}` 对象值、外部 `tool_calls` 响应及残缺裸参数恢复；`json_object` 模式不再与 `tools` / `json_schema` 发生请求体冲突。

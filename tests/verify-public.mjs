@@ -110,7 +110,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.5.2');
+    assert.equal(manifest.version, '1.5.3');
     assert.equal(APP_VERSION, manifest.version);
     assert.equal(fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim(), manifest.version);
     assert.equal(manifest.auto_update, true);
@@ -428,17 +428,31 @@ test('stage A parser: strict validation, escalation guard, and lenient fallback'
 
     const preset = createBuiltinPresets()[0];
     const presetBefore = JSON.stringify(preset);
-    const jsonMessages = buildDirectorUserMessages({ mode: 'auto' }, { settings: { responseFormat: 'json' }, preset });
-    assert.ok(jsonMessages[0].content.includes('<rebuild_verdict>'), 'editable preset keeps its original XML module');
+    const jsonMessages = buildDirectorUserMessages({
+        mode: 'auto',
+        previousDirectorText: '<gm_director>[1. 后台] 旧笔记</gm_director>',
+        readerFeedbackXml: '<reader_feedback weight="low">少点压抑</reader_feedback>',
+    }, { settings: { responseFormat: 'json' }, preset });
+    assert.ok(!jsonMessages[0].content.includes('<rebuild_verdict>'), 'JSON mode scrubs XML anchors from outbound system prompt');
+    assert.ok(!jsonMessages[1].content.includes('<gm_director>'), 'JSON mode scrubs XML anchors from outbound context');
+    assert.ok(!jsonMessages.at(-1).content.includes('<gm_director>'), 'JSON mode format instruction must not leak XML tags');
     assert.equal(jsonMessages.at(-1).role, 'system');
     assert.match(jsonMessages.at(-1).content, /最终输出协议｜JSON/);
     assert.match(jsonMessages.at(-1).content, /优先级高于任何可编辑预设/);
     assert.equal(JSON.stringify(preset), presetBefore, 'format switching must not mutate an imported preset');
 
-    const stageBJson = buildArchitectUserMessages({ userImpulse: '继续查账' }, { settings: { responseFormat: 'json' }, preset });
-    assert.match(stageBJson.at(-1).content, /最终输出协议｜JSON/);
+    const stageBJson = buildArchitectUserMessages({
+        userImpulse: '继续查账',
+        macroDirectorText: '<gm_director>[1. 后台] 旧宏观</gm_director>',
+        redAlertXml: '<director_audit_digest score="6">检查节奏</director_audit_digest>',
+    }, { settings: { responseFormat: 'json_object' }, preset });
+    assert.ok(!stageBJson[0].content.includes('<chapter_blueprint>'), 'Stage B JSON mode scrubs XML from system prompt');
+    assert.ok(!stageBJson[1].content.includes('<chapter_blueprint>'), 'Stage B JSON mode scrubs XML from user header');
+    assert.ok(!stageBJson[1].content.includes('<gm_director>'), 'Stage B JSON mode scrubs XML from macro context');
+    assert.match(stageBJson.at(-1).content, /最终输出协议｜JSON_OBJECT/);
     assert.match(stageBJson.at(-1).content, /chapter_blueprint/);
     assert.doesNotMatch(stageBJson.at(-1).content, /最终回复只能包含协议指定的 XML/);
+    assert.doesNotMatch(stageBJson.at(-1).content, /<chapter_blueprint>/);
 
     const validJson = {
         rebuild_verdict: 'KEEP_EVOLVE',
@@ -462,6 +476,15 @@ test('stage A parser: strict validation, escalation guard, and lenient fallback'
         gmDirector: validJson.gm_director.split('\n'),
     }));
     assert.deepEqual(aliasedJson, validJson);
+    const xmlInJsonStageA = parseAndValidateDirectorResponse(validSample, { responseFormat: 'json_object' });
+    assert.equal(xmlInJsonStageA.appealScore, 8);
+    assert.ok(xmlInJsonStageA.warnings.some(w => w.includes('XML')));
+    const xmlInJsonStageB = parseArchitectResponse(
+        '<chapter_blueprint>[拍子与潮汐]\n展现兼铺垫。\n[一核多幕实体分镜]\n- 幕1：账房对质，核验印章缺角与货单日期，双方筹码当场变化。\n[短线现钞与长线暗扣]\n当场拿到半张残页。\n[高上限火花与反雷区]\n禁空泛说教。\n[章末落点]\n门外响起巡查队靴声。</chapter_blueprint>',
+        { responseFormat: 'json_object' },
+    );
+    assert.ok(xmlInJsonStageB.blueprintText.includes('[拍子与潮汐]'));
+    assert.ok(xmlInJsonStageB.warnings.some(w => w.includes('XML')));
     assert.equal(parseArchitectJson(JSON.stringify({ ChapterBlueprint: ['[拍子与潮汐]', '下一幕'] })), '[拍子与潮汐]\n下一幕');
 
     // v1.0.6: fullwidth brackets, bold/list audit markers, preamble echo, and truncated length diagnostics
@@ -1317,7 +1340,18 @@ await (async () => {
     const { resolveBoundCharacterWorldbookNames, loadCharacterWorldbookBundle } = await import('../src/worldbook-reader.js');
     const { buildArchitectContextBundle, computeArchitectContextFingerprint } = await import('../src/context-builder.js');
     const { createBuiltinPresets, assemblePresetSystemPrompt, PRESET_SCHEMA_VERSION: v130Schema } = await import('../src/prompt-presets.js');
-    assert.equal(v130Schema, 6);
+    assert.equal(v130Schema, 7);
+    const { extractTolerantXmlTag } = await import('../src/response-format.js');
+    const stageATags = ['rebuild_verdict', 'appeal_score', 'dropoff_risk', 'director_audit', 'gm_director'];
+    const strayAuditRaw = '<director_audit>5. 上一轮 <gm_director> 笔记在[2.]留了空壳。</director_audit><gm_director>[1.] A\n[2.] B [1/5]\n[3.] C\n[4.] D\n[5.] E\n[6.] F</gm_director>';
+    assert.equal(extractTolerantXmlTag(strayAuditRaw, 'gm_director', stageATags).content.includes('[1.] A'), true);
+    const nestedMentionRaw = '<gm_director>[1.] A\n[6.] 承接上轮 <gm_director> 顺畅</gm_director>';
+    assert.equal(extractTolerantXmlTag(nestedMentionRaw, 'gm_director', stageATags).content.includes('[1.] A'), true);
+    const fullPreset = createBuiltinPresets().find(p => p.id === 'full_serialized');
+    assert.equal(assemblePresetSystemPrompt(fullPreset, 'stageA').startsWith('`'), false);
+    assert.equal(assemblePresetSystemPrompt(fullPreset, 'stageA').endsWith('`'), false);
+    assert.equal(assemblePresetSystemPrompt(fullPreset, 'stageB').startsWith('`'), false);
+    assert.equal(assemblePresetSystemPrompt(fullPreset, 'stageB').endsWith('`'), false);
 
     const ctx = {
         characterId: 0,

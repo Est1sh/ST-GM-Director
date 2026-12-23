@@ -4,6 +4,41 @@ export function normalizeResponseFormat(value) {
     return RESPONSE_FORMATS.includes(value) ? value : 'xml';
 }
 
+const PROTOCOL_XML_TAG_RE = /<\s*(\/?)\s*(chapter_blueprint|gm_director|director_audit|rebuild_verdict|appeal_score|dropoff_risk|director_red_alert|director_audit_digest|reader_feedback|book_telemetry|prose_telemetry)\b([^>]*)>/gi;
+
+const PROTOCOL_TAG_LABEL_MAP = Object.freeze({
+    chapter_blueprint: 'chapter_blueprint',
+    gm_director: 'gm_director',
+    director_audit: 'director_audit',
+    rebuild_verdict: 'rebuild_verdict',
+    appeal_score: 'appeal_score',
+    dropoff_risk: 'dropoff_risk',
+    director_red_alert: '上轮红警提醒',
+    director_audit_digest: '上轮审校摘要',
+    reader_feedback: '读者反馈',
+    book_telemetry: '全书统计',
+    prose_telemetry: '上章读感统计',
+});
+
+export function scrubXmlForJsonPrompt(text) {
+    const input = String(text ?? '');
+    if (!input) return '';
+    return input.replace(PROTOCOL_XML_TAG_RE, (_, slash, tagName, attrs = '') => {
+        const key = String(tagName || '').toLowerCase();
+        const label = PROTOCOL_TAG_LABEL_MAP[key] || key;
+        if (slash) {
+            return (key === 'director_red_alert' || key === 'director_audit_digest' || key === 'reader_feedback' || key === 'book_telemetry' || key === 'prose_telemetry')
+                ? ''
+                : `（${label} 结束）`;
+        }
+        const trimmedAttrs = String(attrs || '').trim();
+        if (key === 'director_red_alert' || key === 'director_audit_digest' || key === 'reader_feedback' || key === 'book_telemetry' || key === 'prose_telemetry') {
+            return trimmedAttrs ? `【${label}｜${trimmedAttrs}】` : `【${label}】`;
+        }
+        return label;
+    }).replace(/[ \t]+\n/g, '\n');
+}
+
 export function buildResponseFormatInstruction(stage, value = 'xml') {
     const format = normalizeResponseFormat(value);
     const xmlEnvelope = stage === 'A'
@@ -40,7 +75,7 @@ export function buildResponseFormatInstruction(stage, value = 'xml') {
             'chapter_blueprint 必须是完整字符串，保留原协议规定的五栏标题；不要把内容改成数组或多个字段。',
         );
     }
-    common.push(`JSON 字符串中的正文可按其内部内容规范保留标签文字，但不得输出 XML 外层包裹；被保留的内层结构为：${xmlEnvelope}`);
+    common.push('JSON 字符串正文内部请使用纯文本栏位标题（如 1.~5.、[1.]~[6.]、[拍子与潮汐]~[章末落点]），不要输出任何 XML 外层或同名包裹标签。');
     if (format === 'json_object') {
         common.push('接口已开启 JSON Object 约束；仍须填满全部字段并保留所需正文内容。');
     } else {
@@ -82,28 +117,55 @@ export function extractTolerantXmlTag(raw, tagName, boundaryNames = []) {
     const name = String(tagName || '').toLowerCase();
     if (!name) return { found: false, closed: false, content: '' };
     const names = [...new Set([name, ...boundaryNames.map(value => String(value).toLowerCase())])];
+    const boundarySet = new Set(names.filter(candidate => candidate !== name));
     const text = normalizeXmlLikeText(raw, names);
     const tokens = scanTagTokens(text);
-    const starts = [];
     const segments = [];
+    let activeOpen = null;
+    let sawBoundarySinceOpen = false;
+    let firstBoundaryAfterOpen = null;
     for (const token of tokens) {
-        if (token.name !== name) continue;
+        if (token.name !== name) {
+            if (activeOpen && boundarySet.has(token.name)) {
+                sawBoundarySinceOpen = true;
+                if (!firstBoundaryAfterOpen) firstBoundaryAfterOpen = token;
+            }
+            continue;
+        }
         if (!token.closing) {
-            if (!token.selfClosing) starts.push(token);
-            else segments.push({ start: token.end, end: token.end, closed: true });
-        } else if (starts.length) {
-            const open = starts.pop();
-            segments.push({ start: open.end, end: token.start, closed: true });
+            if (token.selfClosing) {
+                segments.push({ start: token.end, end: token.end, closed: true });
+            } else if (!activeOpen) {
+                activeOpen = token;
+                sawBoundarySinceOpen = false;
+                firstBoundaryAfterOpen = null;
+            } else if (sawBoundarySinceOpen) {
+                segments.push({
+                    start: activeOpen.end,
+                    end: firstBoundaryAfterOpen ? firstBoundaryAfterOpen.start : token.start,
+                    closed: false,
+                });
+                activeOpen = token;
+                sawBoundarySinceOpen = false;
+                firstBoundaryAfterOpen = null;
+            }
+        } else if (activeOpen) {
+            segments.push({ start: activeOpen.end, end: token.start, closed: true });
+            activeOpen = null;
+            sawBoundarySinceOpen = false;
+            firstBoundaryAfterOpen = null;
         }
     }
-    for (const open of starts) {
-        const openIndex = tokens.findIndex(token => token.start === open.start);
-        const boundarySet = new Set(names.filter(candidate => candidate !== name));
-        const next = tokens.slice(openIndex + 1).find(token => boundarySet.has(token.name));
-        segments.push({ start: open.end, end: next ? next.start : text.length, closed: false });
+    if (activeOpen) {
+        segments.push({
+            start: activeOpen.end,
+            end: firstBoundaryAfterOpen ? firstBoundaryAfterOpen.start : text.length,
+            closed: false,
+        });
     }
     const usable = segments.filter(segment => text.slice(segment.start, segment.end).trim());
-    const selected = usable.at(-1) || segments.at(-1);
+    const closedUsable = usable.filter(segment => segment.closed);
+    const selected = closedUsable.at(-1) || usable.at(-1) || segments.at(-1);
     if (!selected) return { found: false, closed: false, content: '' };
     return {
         found: true,
