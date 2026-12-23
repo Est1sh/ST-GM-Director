@@ -144,7 +144,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     injectPosition: 'in_chat', // in_chat | in_prompt | before_prompt | preset_slot
     injectDepth: 1,
     injectRole: 'system', // system | user
-    auditFeedbackMode: 'auto', // auto | always | never
+    auditFeedbackMode: 'always', // auto | always | never
     narrativeMode: 'immersive', // immersive | autopilot
     presetSlotToken: '[[GM_DIRECTOR_SLOT]]',
     tailPrefillRegex: '',
@@ -383,7 +383,7 @@ function buildSanitizedDiagnosticReport(ctx = getContext(), cfg = getSettings())
             position: cfg.injectPosition,
             depth: cfg.injectDepth,
             role: cfg.injectRole,
-            auditFeedbackMode: cfg.auditFeedbackMode || 'auto',
+            auditFeedbackMode: cfg.auditFeedbackMode || 'always',
             historyTurns: cfg.historyTurns,
             targetMinWords: cfg.targetMinWords,
             targetMaxWords: cfg.targetMaxWords,
@@ -608,7 +608,7 @@ function buildLiveSlotPayload(beforeFloorIndex = null, genType = '') {
         consecutiveLowCount,
         blueprint,
         wrappers: preset?.wrappers || {},
-        auditFeedbackMode: cfg.auditFeedbackMode || 'auto',
+        auditFeedbackMode: cfg.auditFeedbackMode || 'always',
     });
     return {
         snap,
@@ -1757,7 +1757,7 @@ function renderOverviewAndOrb() {
     const ovNarrBtns = modalRootEl.querySelectorAll('[data-narrative-mode]');
     const curNarr = cfg.narrativeMode === 'autopilot' ? 'autopilot' : 'immersive';
     ovNarrBtns.forEach(btn => btn.classList.toggle('is-active', btn.dataset.narrativeMode === curNarr));
-    const curAudit = cfg.auditFeedbackMode === 'always' || cfg.auditFeedbackMode === 'never' ? cfg.auditFeedbackMode : 'auto';
+    const curAudit = cfg.auditFeedbackMode === 'always' || cfg.auditFeedbackMode === 'never' ? cfg.auditFeedbackMode : 'always';
     modalRootEl.querySelectorAll('[data-audit-mode]').forEach(btn => btn.classList.toggle('is-active', btn.dataset.auditMode === curAudit));
     const curRegen = ['adaptive', 'always', 'reuse'].includes(cfg.architectRegenMode) ? cfg.architectRegenMode : 'adaptive';
     modalRootEl.querySelectorAll('[data-arch-regen]').forEach(btn => btn.classList.toggle('is-active', btn.dataset.archRegen === curRegen));
@@ -1773,7 +1773,7 @@ function renderOverviewAndOrb() {
     const auditDescEl = modalRootEl.querySelector('#st-gmdp-ov-audit-desc');
     if (auditDescEl) {
         const descMap = {
-            auto: '默认推荐：仅 ≤5 分 / 高风险 / 连低时向主模型与 Stage B 发送第 1~3 条无剧透诊断。',
+            auto: '仅 ≤5 分 / 高风险 / 连低时向主模型与 Stage B 发送第 1~3 条无剧透诊断。',
             always: '每轮都发完整第 1~5 条客观评价（低分发红警，高分发中性摘要，不吓模型）。',
             never: '完全不发长评，最省 Token，仅注入 <gm_director> 后台大纲。',
         };
@@ -2762,11 +2762,11 @@ function mountFloatingModal() {
                                 <div class="st-gmdp-field st-gmdp-span-3">
                                     <label>上轮长评（&lt;director_audit&gt;）注入策略（含主模型与 Stage B，0 剧透后台底牌）</label>
                                     <div class="st-gmdp-segmented is-wide" id="st-gmdp-ov-audit-mode" role="group" aria-label="上轮长评注入策略">
-                                        <button type="button" class="st-gmdp-seg-btn ${(cfg.auditFeedbackMode || 'auto') === 'auto' ? 'is-active' : ''}" data-audit-mode="auto">自动红警（推荐）</button>
+                                        <button type="button" class="st-gmdp-seg-btn ${(cfg.auditFeedbackMode || 'always') === 'auto' ? 'is-active' : ''}" data-audit-mode="auto">自动红警</button>
                                         <button type="button" class="st-gmdp-seg-btn ${cfg.auditFeedbackMode === 'always' ? 'is-active' : ''}" data-audit-mode="always">每轮始终发送</button>
                                         <button type="button" class="st-gmdp-seg-btn ${cfg.auditFeedbackMode === 'never' ? 'is-active' : ''}" data-audit-mode="never">从不发送</button>
                                     </div>
-                                    <div class="st-gmdp-hint" id="st-gmdp-ov-audit-desc" style="margin-top:4px;">默认推荐：仅 ≤5 分 / 高风险 / 连低时向主模型与 Stage B 发送第 1~3 条无剧透诊断。</div>
+                                    <div class="st-gmdp-hint" id="st-gmdp-ov-audit-desc" style="margin-top:4px;">默认策略：每轮向主模型与 Stage B 发送上一轮已落盘正文的无剧透审校摘要；可手动切换为自动红警或从不发送。</div>
                                 </div>
                             </div>
                         </div>
@@ -2943,7 +2943,7 @@ function mountFloatingModal() {
                                         <tr><td><strong>额外请求头 / 额外请求体 JSON</strong></td><td>给特殊服务商追加自定义 Header 或请求参数，必须是 JSON 对象。用来填写服务商文档明确要求的字段；重复设置核心参数可能覆盖默认行为。</td><td>普通接口留空；先确认字段名</td></tr>
                                         <tr><td><strong>IN_CHAT 深度 / 注入角色</strong></td><td>把导演笔记插在聊天记录倒数第几条前面（<code>1</code> = 最新消息之前，最省缓存也不干扰尾部）。<code>user</code> 角色仅用于拒收 system 消息的特殊反代。</td><td>默认 <code>in_chat / 1 / system</code></td></tr>
                                         <tr><td><strong>预设占位符 / 尾锁正则</strong></td><td>只有把注入位置改成 <code>preset_slot</code> 时才用到：把导演内容塞进预设里的指定占位符。默认插在最后一条用户消息之后；没有用户消息时，尾锁正则可识别末尾的系统预填充句。</td><td>新手跳过，留默认</td></tr>
-                                        <tr><td><strong>上轮长评注入策略</strong></td><td>决定上一轮 <code>&lt;director_audit&gt;</code> 长评发不发给主模型和 Stage B：<strong>自动红警</strong>仅低分发 1~3 条；<strong>每轮始终发送</strong>发完整 1~5 条（高分发中性摘要不吓模型）；<strong>从不发送</strong>省 Token。</td><td>大众选 <code>自动红警</code>；想每轮精准纠偏选 <code>始终发送</code></td></tr>
+                                        <tr><td><strong>上轮长评注入策略</strong></td><td>决定上一轮 <code>&lt;director_audit&gt;</code> 长评发不发给主模型和 Stage B：<strong>自动红警</strong>仅低分发 1~3 条；<strong>每轮始终发送</strong>发完整 1~5 条（高分发中性摘要不吓模型）；<strong>从不发送</strong>省 Token。</td><td>默认使用 <code>始终发送</code>；需要节省调用量时再选 <code>自动红警</code></td></tr>
 
                                         <tr><td colspan="3" class="st-gmdp-glossary-cat">二、上下文读取与文本清洗（喂给导演什么材料）</td></tr>
                                         <tr><td><strong>读取历史楼层数</strong></td><td>限制导演回看多少条聊天消息来判断当前剧情。过少容易丢近期线索，过多会增加上下文长度与 Token 消耗。</td><td>默认值；长篇按需要增加</td></tr>

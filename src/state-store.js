@@ -7,7 +7,7 @@
 
 import { edition } from './edition.js';
 
-export const APP_VERSION = '1.4.6';
+export const APP_VERSION = '1.4.7';
 export const STATE_SCHEMA_VERSION = 2;
 export const SETTINGS_KEY = edition.settingsKey;
 export const METADATA_KEY = SETTINGS_KEY;
@@ -488,10 +488,10 @@ export function shouldRunDirectorUpdate({ chat = [], previousSnapshot = null, ta
 export function extractSpoilerFreeRedAlert(snapshot, {
     consecutiveLowCount = 0,
     wrapperTemplate = '',
-    mode = 'auto',
+    mode = 'always',
 } = {}) {
     if (!snapshot) return '';
-    const resolvedMode = mode === 'always' || mode === 'never' ? mode : 'auto';
+    const resolvedMode = mode === 'always' || mode === 'never' || mode === 'auto' ? mode : 'always';
     if (resolvedMode === 'never') return '';
     if (snapshot.source === 'genesis' || (Number.isInteger(snapshot.floorIndex) && snapshot.floorIndex <= 0)) {
         return '';
@@ -552,7 +552,7 @@ export function buildDirectorSlotParts(snapshot, bookTelemetry = null, {
     consecutiveLowCount = 0,
     blueprint = null,
     wrappers = {},
-    auditFeedbackMode = 'auto',
+    auditFeedbackMode = 'always',
 } = {}) {
     const bookScaleMeterXml = String(bookTelemetry?.formattedXml || '').trim();
     const rawDirectorInner = snapshot && String(snapshot.directorText ?? '').trim()
