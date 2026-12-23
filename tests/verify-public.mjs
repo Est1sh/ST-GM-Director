@@ -63,6 +63,7 @@ import {
     createDefaultApiProfile,
     fetchDirectorModels,
     parseSseLine,
+    extractContentAndReasoningFromJson,
     callDirectorWithRetry,
 } from '../src/director-api.js';
 import {
@@ -109,7 +110,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.5.1');
+    assert.equal(manifest.version, '1.5.2');
     assert.equal(APP_VERSION, manifest.version);
     assert.equal(fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim(), manifest.version);
     assert.equal(manifest.auto_update, true);
@@ -1022,6 +1023,32 @@ test('transport guards & runtime log & default medium effort', () => {
     assert.equal(sseLine.toolCallChunk, '{"response":"hi"}');
     const ttUnwrapped = unwrapTransportResponse({ content: '{"response":"<rebuild_verdict>KEEP_EVOLVE</rebuild_verdict>"}', reasoning: '' }, ttRes.meta);
     assert.equal(ttUnwrapped.content, '<rebuild_verdict>KEEP_EVOLVE</rebuild_verdict>');
+    // Tool transport + JSON mode: schema must not ask for XML tags, and object/preamble/truncated tool_calls must unwrap cleanly
+    const ttJsonRes = applyTransportGuardsToRequest({
+        messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: 'go' }],
+        guards: { antiTruncMode: 'tool_transport', antiTruncForceToolCall: true },
+        responseFormat: 'json',
+    });
+    assert.equal(ttJsonRes.payloadExtras.tools[0].function.parameters.properties.response.description.includes('XML'), false);
+    const ttJsonBody = buildDirectorRequestBody(
+        { apiUrl: 'https://api.example.com/v1', apiKey: 'k', model: 'claude-haiku', responseFormat: 'json_object', transport: 'direct' },
+        ttJsonRes.messages,
+        ttJsonRes.payloadExtras,
+    );
+    assert.equal(ttJsonBody.payload.response_format, undefined, 'json_object must not collide with tool_transport tools');
+    const preambleToolExtract = extractContentAndReasoningFromJson({
+        choices: [{
+            finish_reason: 'tool_calls',
+            message: {
+                content: '好的，我先调用工具提交结构化结果。',
+                tool_calls: [{ function: { name: SYNTHETIC_TOOL_NAME, arguments: '{"response":{"appeal_score":7,"verdict":"KEEP_EVOLVE"}}' } }],
+            },
+        }],
+    });
+    const unwrappedObjTool = unwrapTransportResponse(preambleToolExtract, { toolCallMode: false });
+    assert.deepEqual(JSON.parse(unwrappedObjTool.content), { appeal_score: 7, verdict: 'KEEP_EVOLVE' });
+    const unwrappedTruncTool = unwrapTransportResponse({ content: '{"response":"{\\"appeal_score\\":7', reasoning: '', finishReason: 'tool_calls' }, ttJsonRes.meta);
+    assert.equal(unwrappedTruncTool.content, '{"appeal_score":7');
     assert.equal(stripPostscriptAndOuterCover('### 《最后一个观察者》\n\n<gm_director>A</gm_director><xxs_postscript>x</xxs_postscript>').includes('xxs_postscript'), false);
 
     // Runtime log ring buffer & secret redaction

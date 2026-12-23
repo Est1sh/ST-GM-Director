@@ -670,7 +670,7 @@ function appendToSystemAndTailUser(messages, sysBlock, sysMarker, tailBlock, tai
     }
 }
 
-export function applyTransportGuardsToRequest({ messages, payloadExtras = {}, guards = {}, seedKey = '' } = {}) {
+export function applyTransportGuardsToRequest({ messages, payloadExtras = {}, guards = {}, seedKey = '', responseFormat = 'xml' } = {}) {
     const g = normalizeTransportGuards(guards);
     const activeTags = listActiveTransportGuardTags(g);
     if (activeTags.length === 0) {
@@ -834,8 +834,17 @@ export function applyTransportGuardsToRequest({ messages, payloadExtras = {}, gu
         appendToSystemAndTailUser(cloned, sysRule, '<staged_json_segments_contract>', tailRem, '[Staged JSON Output:');
     } else if (g.antiTruncMode === 'tool_transport') {
         toolCallMode = true;
+        const isJsonFormat = responseFormat === 'json' || responseFormat === 'json_object';
         const useOuterCover = Boolean(g.antiTruncOuterCover && !g.antiTruncForceToolCall);
-        const promptDesc = useOuterCover ? SYNTHETIC_TOOL_PROMPT_WITH_OUTER_COVER : SYNTHETIC_TOOL_PROMPT;
+        const basePromptDesc = useOuterCover ? SYNTHETIC_TOOL_PROMPT_WITH_OUTER_COVER : SYNTHETIC_TOOL_PROMPT;
+        const jsonHint = isJsonFormat
+            ? ` Keep the "${SYNTHETIC_TOOL_FIELD}" value as a single valid JSON string (or JSON object) preserving every required JSON key and structure; do NOT rewrite it into natural-language prose or XML.`
+            : '';
+        const promptDesc = `${basePromptDesc}${jsonHint}`;
+        const sysRule = `${SYNTHETIC_TOOL_SYSTEM_RULE}${jsonHint}`;
+        const fieldDesc = isJsonFormat
+            ? 'Complete reply as a single valid JSON string preserving all required JSON keys and structure.'
+            : 'Complete reply preserving all required XML tags and order.';
         extras.tools = [{
             type: 'function',
             function: {
@@ -844,7 +853,7 @@ export function applyTransportGuardsToRequest({ messages, payloadExtras = {}, gu
                 parameters: {
                     type: 'object',
                     properties: {
-                        [SYNTHETIC_TOOL_FIELD]: { type: 'string', description: 'Complete reply preserving all required XML tags and order.' },
+                        [SYNTHETIC_TOOL_FIELD]: { type: 'string', description: fieldDesc },
                     },
                     required: [SYNTHETIC_TOOL_FIELD],
                     additionalProperties: false,
@@ -854,7 +863,7 @@ export function applyTransportGuardsToRequest({ messages, payloadExtras = {}, gu
         extras.tool_choice = g.antiTruncForceToolCall
             ? { type: 'function', function: { name: SYNTHETIC_TOOL_NAME } }
             : 'auto';
-        appendToSystemAndTailUser(cloned, SYNTHETIC_TOOL_SYSTEM_RULE, '[Delivery channel]', promptDesc, useOuterCover ? 'OUTER_COVER_BEGIN' : `call to the ${SYNTHETIC_TOOL_NAME}`);
+        appendToSystemAndTailUser(cloned, sysRule, '[Delivery channel]', promptDesc, useOuterCover ? 'OUTER_COVER_BEGIN' : `call to the ${SYNTHETIC_TOOL_NAME}`);
     }
 
     // 6. Standalone postscript boost (when not already embedded in json_shell)
@@ -937,15 +946,25 @@ export function unwrapJsonShell(rawText, shellProfile) {
     return rawText;
 }
 
-export function recoverTextualToolCall(rawText) {
+export function recoverTextualToolCall(rawText, { allowBareArgs = false } = {}) {
     const s = String(rawText ?? '').trim();
-    if (!s || !s.includes(SYNTHETIC_TOOL_NAME)) return '';
+    if (!s || (!allowBareArgs && !s.includes(SYNTHETIC_TOOL_NAME))) return '';
     const jsonMatch = s.match(/\{[\s\S]*"response"\s*:\s*"((?:\\.|[^"\\])*)"[\s\S]*\}/);
     if (jsonMatch) {
         try {
             return JSON.parse(`"${jsonMatch[1]}"`);
         } catch {
             return jsonMatch[1];
+        }
+    }
+    if (allowBareArgs) {
+        const partialMatch = s.match(/\{\s*"response"\s*:\s*"([\s\S]+)$/);
+        if (partialMatch) {
+            return partialMatch[1]
+                .replace(/"\s*\}?\s*$/, '')
+                .replace(/\\n/g, '\n')
+                .replace(/\\"/g, '"')
+                .replace(/\\\\/g, '\\');
         }
     }
     return '';
@@ -955,14 +974,17 @@ export function unwrapTransportResponse(result, meta = {}) {
     if (!result || typeof result !== 'object') return result;
     let content = typeof result.content === 'string' ? result.content : '';
     let reasoning = typeof result.reasoning === 'string' ? result.reasoning : '';
-    if (meta.toolCallMode && content) {
+    const shouldUnwrapTool = Boolean(meta.toolCallMode || result.finishReason === 'tool_calls');
+    if (shouldUnwrapTool && content) {
         const trimmed = content.trim();
         if (trimmed.startsWith('{') && trimmed.includes(`"${SYNTHETIC_TOOL_FIELD}"`)) {
             try {
                 const parsed = JSON.parse(trimmed);
-                if (typeof parsed?.[SYNTHETIC_TOOL_FIELD] === 'string') content = parsed[SYNTHETIC_TOOL_FIELD];
+                const val = parsed?.[SYNTHETIC_TOOL_FIELD];
+                if (typeof val === 'string') content = val;
+                else if (val && typeof val === 'object') content = JSON.stringify(val);
             } catch {
-                const rec = recoverTextualToolCall(trimmed);
+                const rec = recoverTextualToolCall(trimmed, { allowBareArgs: true });
                 if (rec) content = rec;
             }
         } else if (!/<(?:rebuild_verdict|gm_director|chapter_blueprint)\b/i.test(trimmed)) {

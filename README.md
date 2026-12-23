@@ -6,7 +6,9 @@
 
 ---
 
-## 1.5.1 使用说明
+## 1.5.2 使用说明
+
+- 修复「防截断工具通道（`tool_transport`）/ 外部工具破限插件」与 JSON 输出模式联用时容易报「未找到 JSON 对象」的问题：流式与非流式在 `finish_reason: "tool_calls"` 或附带前言/掩护短文时不再丢弃 `tool_calls` 参数；`tool_transport` 工具说明按 `responseFormat` 自适应（JSON 模式不再催 XML 标签）；拆壳器兼容 `{"response": {...}}` 对象值、外部 `tool_calls` 响应及残缺裸参数恢复；`json_object` 模式不再与 `tools` / `json_schema` 发生请求体冲突。
 
 - 修复评分走势统计在「下滑后横盘」（如 `8→8→6→6`）漏判趋势的问题；在 `full_serialized` 增补通用叙事公理：强化平缓输入回合的真实漩涡推进与非空壳兑现、明确力量与资源优先从既有核心人物/势力/体系因果长出、并在 Stage B 红队中禁止第三方未卜先知点名暗处物件或上位者无实证倒贴机密与厚赏。
 

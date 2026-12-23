@@ -125,7 +125,7 @@ export function buildDirectorRequestBody(config, messages, extraTransportPayload
         ? extraTransportPayload
         : {};
     const bodyExtras = { ...extraBody, ...transportExtras };
-    if (config.responseFormat === 'json_object') {
+    if (config.responseFormat === 'json_object' && !bodyExtras.response_format && !bodyExtras.tools) {
         bodyExtras.response_format = { type: 'json_object' };
     }
     if (useEffort && bodyExtras.reasoning_effort === undefined) {
@@ -195,10 +195,12 @@ export function extractContentAndReasoningFromJson(data) {
         } else if (typeof choice.text === 'string') {
             content = choice.text;
         }
-        if (!content.trim() && Array.isArray(choice.message?.tool_calls) && choice.message.tool_calls.length > 0) {
-            const args = choice.message.tool_calls[0]?.function?.arguments;
-            if (typeof args === 'string' && args.trim()) content = args;
-        }
+        const toolArgs = Array.isArray(choice.message?.tool_calls) && choice.message.tool_calls.length > 0
+            ? choice.message.tool_calls
+                .map(tc => (typeof tc?.function?.arguments === 'string' ? tc.function.arguments : ''))
+                .find(a => a.trim()) || ''
+            : '';
+        content = selectPrimaryPayload(content, toolArgs, finishReason);
         if (typeof choice.message?.reasoning_content === 'string') {
             reasoning = choice.message.reasoning_content;
         } else if (typeof choice.message?.reasoning === 'string') {
@@ -308,8 +310,20 @@ export async function readSseDirectorStream(resp, { onProgress = null } = {}) {
         reader?.releaseLock?.();
     }
 
-    const finalContent = content.trim() ? content.trim() : toolArgs.trim();
+    const finalContent = selectPrimaryPayload(content, toolArgs, finishReason);
     return { content: finalContent, reasoning: reasoning.trim(), finishReason };
+}
+
+function selectPrimaryPayload(content, toolArgs, finishReason = '') {
+    const text = String(content ?? '').trim();
+    const args = String(toolArgs ?? '').trim();
+    if (!args) return text;
+    if (!text) return args;
+    if (args === '{}' || args === '""') return text;
+    if (finishReason === 'tool_calls' || text.includes('最后一个观察者') || args.length >= text.length) {
+        return args;
+    }
+    return text;
 }
 
 export async function fetchDirectorModels({
@@ -409,6 +423,7 @@ async function singleGenerateCall(config, messages, { signal, getRequestHeaders,
         messages,
         guards: config?.transportGuards || {},
         seedKey: `${config?.model || ''}:${messages?.length || 0}`,
+        responseFormat: config?.responseFormat || 'xml',
     });
     const built = buildDirectorRequestBody(config, guarded.messages, guarded.payloadExtras);
     const timeoutSec = Math.max(15, Math.min(600, Number(config.timeoutSec) || 120));
