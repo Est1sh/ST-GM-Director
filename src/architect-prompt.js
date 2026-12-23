@@ -59,6 +59,15 @@ export const AUTOPILOT_STAGE_B_OVERRIDE = [
     '- 一旦用户输入明显与当前节点反方向（如主动逃离、掀桌改道、或明确只想放松/深聊/亲密），立刻以用户输入优先，不硬掰回旧节点，并在 [章末落点] 简短标明“本轮已偏离当前节点，待宏观滚动修订”。',
 ].join('\n');
 
+export const MULTI_POV_OFF_STAGE_B_OVERRIDE = [
+    '',
+    '==================== 视角选项覆盖：已关闭多视角切镜规划 ====================',
+    '用户已在设置中关闭【多视角切镜规划】。本节覆盖前文所有关于 <camera> 多视角切镜、他者视点、档 1/档 2 及焦深①/②/③的排戏要求：',
+    '- 本章全程锚定 {{user}} 单一主视角，[一核多幕实体分镜] 与 [章末落点] 严禁输出任何 <camera> 切镜指示、他者限知视点切换或异地平行镜头。',
+    '- 若 <gm_director> 中残留任何 <camera> 切镜建议，本轮一律忽略不落地；仍保留 [章末落点] 等五栏锁定标题与正常钩子收束。',
+    '- 前文关于 NPC 独立正事、主动行为、因果衔接与日常/亲密保护区的要求依然全部有效。',
+].join('\n');
+
 export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, preset = null } = {}) {
     const activePreset = preset || getActivePromptPreset(settings);
     const baseSystemPrompt = assemblePresetSystemPrompt(activePreset, 'stageB');
@@ -70,6 +79,7 @@ export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, 
     const responseFormat = normalizeResponseFormat(settings.responseFormat);
     const isJson = responseFormat !== 'xml';
     let systemPrompt = isAutopilot ? `${baseSystemPrompt}\n${AUTOPILOT_STAGE_B_OVERRIDE}` : baseSystemPrompt;
+    if (settings.enableMultiPov === false) systemPrompt = `${systemPrompt}\n${MULTI_POV_OFF_STAGE_B_OVERRIDE}`;
     if (isJson) systemPrompt = scrubXmlForJsonPrompt(systemPrompt);
     const formatInstruction = buildResponseFormatInstruction('B', responseFormat);
 

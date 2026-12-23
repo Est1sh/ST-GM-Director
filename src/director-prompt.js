@@ -55,6 +55,15 @@ export const AUTOPILOT_STAGE_A_OVERRIDE = [
     '- 即使处于半托管模式，除非剧情长期蓄势已水到渠成或用户/高权重编辑指令明示，否则不擅自替用户写死重要具名人物生死、永久阵营背叛、超凡途径定型、永久迁居或核心亲密关系不可逆锁死；若用户当前重心在深聊、日常或亲密，顺势保留缓冲与呼吸。',
 ].join('\n');
 
+export const MULTI_POV_OFF_STAGE_A_OVERRIDE = [
+    '',
+    '==================== 视角选项覆盖：已关闭多视角切镜规划 ====================',
+    '用户已在设置中关闭【多视角切镜规划】。本节覆盖前文所有关于 <camera> 多视角切镜、异地远景切入、旁观者焦深（焦深①/②/③）及多视角档位（档 1/档 2）的规划要求：',
+    '- 本轮 [2.] 与 [5.] 严禁规划或标记任何 <camera> 切镜、他者视角切换或异地分镜；[2.] 仅维持后台独立势力、[X/Y] 时钟与客观因果推演，不派发切镜提案。',
+    '- <director_audit> 不以“缺少多视角”或“未切镜”作为扣分项。',
+    '- 前文关于 NPC 独立生活、正事日程、主动行为、三层钩子、零剧透与反重复的要求依然全部有效。',
+].join('\n');
+
 export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, preset = null } = {}) {
     const activePreset = preset || getActivePromptPreset(settings);
     const baseSystemPrompt = assemblePresetSystemPrompt(activePreset, 'stageA');
@@ -62,6 +71,7 @@ export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, p
     const responseFormat = normalizeResponseFormat(settings.responseFormat);
     const isJson = responseFormat !== 'xml';
     let systemPrompt = isAutopilot ? `${baseSystemPrompt}\n${AUTOPILOT_STAGE_A_OVERRIDE}` : baseSystemPrompt;
+    if (settings.enableMultiPov === false) systemPrompt = `${systemPrompt}\n${MULTI_POV_OFF_STAGE_A_OVERRIDE}`;
     if (isJson) systemPrompt = scrubXmlForJsonPrompt(systemPrompt);
     const formatInstruction = buildResponseFormatInstruction('A', responseFormat);
 

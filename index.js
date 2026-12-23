@@ -118,6 +118,7 @@ const UI = edition.ui;
 const DEFAULT_SETTINGS = Object.freeze({
     settingsVersion: 1,
     matchEditedSnapshots: false,
+    enableMultiPov: true,
     responseFormat: 'xml',
     enabled: true,
     autoRunAfterTurn: true,
@@ -379,6 +380,7 @@ function buildSanitizedDiagnosticReport(ctx = getContext(), cfg = getSettings())
             stream: Boolean(cfg.stream),
             lenientParsing: Boolean(cfg.lenientParsing),
             enableProseTelemetry: Boolean(cfg.enableProseTelemetry),
+            enableMultiPov: cfg.enableMultiPov !== false,
         },
         injection: {
             position: cfg.injectPosition,
@@ -3346,6 +3348,7 @@ function mountFloatingModal() {
                                         <label title="提醒导演改用角色本名或 {{user}} 称呼你，不要直接写裸“主角”二字"><input type="checkbox" id="st-gmdp-chk-protag" ${cfg.blockBareProtag ? 'checked' : ''} /> 禁裸写“主角”（改叫本名或 {{user}}）</label>
                                         <label title="默认保留已编辑章节原来的评分与趋势；开启后，只有正文与评分时一致的章节才参与当前评分和后续走势"><input type="checkbox" id="st-gmdp-match-edited" ${cfg.matchEditedSnapshots ? 'checked' : ''} /> 严格匹配编辑后的正文（默认关闭）</label>
                                         <label title="用本地规则统计中文对话比例、感叹号、跑腿词等读感数据给导演参考；英文卡建议关闭"><input type="checkbox" id="st-gmdp-telemetry" ${cfg.enableProseTelemetry ? 'checked' : ''} /> 中文读感遥测（英文卡建议关）</label>
+                                        <label title="允许 Stage A/B 在满足三道防滥用门槛时规划 &lt;camera&gt; 多视角切镜；关闭后全程锚定 {{user}} 单一主视角，不规划也不扣分"><input type="checkbox" id="st-gmdp-chk-multipov" ${cfg.enableMultiPov !== false ? 'checked' : ''} /> 启用多视角切镜规划（&lt;camera&gt;）</label>
                                     </div>
                                 </div>
                                 <div class="st-gmdp-check-group">
@@ -3635,6 +3638,7 @@ function mountFloatingModal() {
         renderSpoilerArea();
     });
     bindCheck('#st-gmdp-telemetry', 'enableProseTelemetry');
+    bindCheck('#st-gmdp-chk-multipov', 'enableMultiPov');
     bindCheck('#st-gmdp-wi', 'includeCharacterWorldbook');
     bindCheck('#st-gmdp-ejs', 'wiRenderEjs');
     bindCheck('#st-gmdp-skip-mvu', 'skipMvuUpdateEntries');
