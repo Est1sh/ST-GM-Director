@@ -27,6 +27,7 @@ import {
     resolveActiveSnapshot,
     resolveRecentTimelineSnapshots,
     countConsecutiveLowScoreSnapshots,
+    summarizeAppealScoreTrend,
     findLatestAssistantFloor,
     shouldRunDirectorUpdate,
     deleteSnapshotsFromFloor,
@@ -575,7 +576,7 @@ function buildLiveSlotPayload(beforeFloorIndex = null, genType = '') {
     const ctx = getContext();
     const cfg = getSettings();
     if (!ctx || !cfg.enabled) {
-        return { snap: null, blueprint: null, bookTelemetry: null, consecutiveLowCount: 0, combined: '' };
+        return { snap: null, blueprint: null, bookTelemetry: null, consecutiveLowCount: 0, scoreTrend: null, combined: '' };
     }
     const chat = Array.isArray(ctx.chat) ? ctx.chat : [];
     const t = String(genType || '').toLowerCase();
@@ -588,6 +589,7 @@ function buildLiveSlotPayload(beforeFloorIndex = null, genType = '') {
     const snap = ctx.chatMetadata ? resolveActiveSnapshot({ chat, chatMetadata: ctx.chatMetadata, beforeFloorIndex: effectiveBefore, matchEditedMessages: cfg.matchEditedSnapshots === true }) : null;
     const recent = ctx.chatMetadata ? resolveRecentTimelineSnapshots({ chat, chatMetadata: ctx.chatMetadata, beforeFloorIndex: effectiveBefore, limit: 8, matchEditedMessages: cfg.matchEditedSnapshots === true }) : [];
     const consecutiveLowCount = countConsecutiveLowScoreSnapshots(recent);
+    const scoreTrend = summarizeAppealScoreTrend(recent);
     const bookTelemetry = computeCumulativeBookTelemetry(chat, {
         beforeFloorIndex: effectiveBefore,
         skipFirstMessage: cfg.skipFirstMessage !== false,
@@ -606,6 +608,7 @@ function buildLiveSlotPayload(beforeFloorIndex = null, genType = '') {
 
     const parts = buildDirectorSlotParts(snap, bookTelemetry, {
         consecutiveLowCount,
+        scoreTrend,
         blueprint,
         wrappers: preset?.wrappers || {},
         auditFeedbackMode: cfg.auditFeedbackMode || 'always',
@@ -615,6 +618,7 @@ function buildLiveSlotPayload(beforeFloorIndex = null, genType = '') {
         blueprint,
         bookTelemetry,
         consecutiveLowCount,
+        scoreTrend,
         ...parts,
         combined: expandLiveMacros(parts.combined, ctx),
     };
@@ -1280,6 +1284,7 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
         });
         if (staleTarget()) return null;
         bundle.consecutiveLowCount = priorLowStreak;
+        bundle.scoreTrend = summarizeAppealScoreTrend(recentPrior);
         runtimeState.lastContextStats = bundle.stats || null;
 
         const messages = buildDirectorUserMessages(bundle, { settings: cfg, preset }).map(m => ({

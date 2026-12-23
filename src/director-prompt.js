@@ -88,6 +88,19 @@ export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, p
         sections.push(
             `【连续低分重构红警】：上一轮看点分已低至 ${Number.isFinite(prevScore) ? `${prevScore}/10` : '≤5/10'}（连续低分计次：${Math.max(1, lowStreak)}）。若本轮仍停在 ≤5/10 的原地打转状态，必须裁决 <rebuild_verdict>FULL_REBUILD</rebuild_verdict> 整盘换血重塑。`,
         );
+    } else if (Number.isFinite(prevScore) && prevScore <= 6) {
+        sections.push(
+            `【中低分复盘要求】：上一轮只有 ${prevScore}/10，属于明确未达健康区间的成稿。必须从已落盘正文与已有审计证据中找出最影响阅读的原因，判断属于宏观铺排、近景落地、人物一致性、因果衔接还是读感节奏；在本轮评分中继续按证据如实打分，并把能从卷级逻辑调整的方向写明。不得把 6 分描述为顺跑，也不得用抬高分数替代改善。Stage A 只给宏观方向和成立条件，不能预写未来输入下的具体场景或人物动作。`,
+        );
+    }
+    const scoreTrend = contextBundle.scoreTrend;
+    if (scoreTrend?.declining === true && Number(scoreTrend.declineSteps) > 0) {
+        const scoreTrace = Array.isArray(scoreTrend.scores)
+            ? scoreTrend.scores.slice(0, 4).reverse().join('→')
+            : '';
+        sections.push(
+            `【追更评分连续下滑诊断｜分数照实记录，不得抬分】近期已评楼层呈 ${scoreTrace || '连续下滑'}（连续下滑 ${scoreTrend.declineSteps} 次，共 ${scoreTrend.delta} 分）。先检查宏观规划、近景焦点、线索派发与实际正文读感之间的错位，找出最能解释下降的结构原因；分别标记本卷方向需调整的部分与 Stage B 应结合下一次真实输入执行的宽方向。只给卷级目标、因果条件、兑现窗口和风险，不给下一章固定场景、角色动作或结果；尊重未来输入与正文自然改道，不虚报分数改善。`,
+        );
     }
     if (contextBundle.cardSummary) {
         sections.push(`=== 当前角色/世界卡摘要 ===\n${contextBundle.cardSummary}`);

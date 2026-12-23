@@ -16,12 +16,14 @@ import {
     buildArchitectUserMessages,
     parseArchitectResponse,
     appendArchitectRetryFeedback,
+    requiresChapterCorrectionBridge,
 } from './architect-prompt.js';
 import {
     computeMessageFingerprint,
     resolveActiveSnapshot,
     resolveRecentTimelineSnapshots,
     countConsecutiveLowScoreSnapshots,
+    summarizeAppealScoreTrend,
     extractSpoilerFreeRedAlert,
     resolveBlueprintForUserMessage,
     saveBlueprint,
@@ -278,8 +280,10 @@ export async function executeChapterArchitectRun({
         ? resolveRecentTimelineSnapshots({ chat: liveChat, chatMetadata: ctx.chatMetadata, beforeFloorIndex: beforeFloor, limit: 5, matchEditedMessages: cfg.matchEditedSnapshots === true })
         : [];
     const consecutiveLowCount = countConsecutiveLowScoreSnapshots(recentSnaps);
+    const scoreTrend = summarizeAppealScoreTrend(recentSnaps);
     const redAlertXml = extractSpoilerFreeRedAlert(activeSnapshot, {
         consecutiveLowCount,
+        scoreTrend,
         wrapperTemplate: preset?.wrappers?.redAlertHeader || '',
         mode: cfg.auditFeedbackMode || 'auto',
     });
@@ -361,6 +365,7 @@ export async function executeChapterArchitectRun({
             blueprintIdealMinChars: Number(cfg.blueprintIdealMinChars) || 400,
             blueprintIdealMaxChars: Number(cfg.blueprintIdealMaxChars) || 1500,
             blueprintHardMaxChars: Number(cfg.blueprintHardMaxChars) || 4000,
+            requireCorrectionBridge: requiresChapterCorrectionBridge(redAlertXml),
         };
 
         const res = await callApiFn(architectApiCfg, messages, {

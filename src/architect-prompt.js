@@ -33,6 +33,15 @@ export function resolveEffectiveBlueprintRange(targetWordRange = null, settings 
     return { min: rawMin, max: rawMax, scaled: false };
 }
 
+export function requiresChapterCorrectionBridge(redAlertXml = '') {
+    const text = String(redAlertXml || '');
+    if (!text) return false;
+    if (text.includes('<director_red_alert') || /\btrend="declining"/i.test(text)) return true;
+    const score = Number(/<(?:director_red_alert|director_audit_digest)\b[^>]*\bscore="([^"]+)"/i.exec(text)?.[1]);
+    const streak = Number(/<(?:director_red_alert|director_audit_digest)\b[^>]*\bstreak="([^"]+)"/i.exec(text)?.[1]);
+    return (Number.isFinite(score) && score <= 6) || (Number.isFinite(streak) && streak >= 2);
+}
+
 export const AUTOPILOT_STAGE_B_OVERRIDE = [
     '',
     '==================== 叙事主导权覆盖：半托管连载（代理模式） ====================',
@@ -92,9 +101,25 @@ export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, 
     }
     if (contextBundle.redAlertXml) {
         const isDigest = String(contextBundle.redAlertXml).includes('<director_audit_digest');
+        const requiresCorrectionBridge = requiresChapterCorrectionBridge(contextBundle.redAlertXml);
         sections.push(isDigest
-            ? `=== 上轮客观审校摘要（保持优点、微调不足，勿推翻顺跑节奏） ===\n${contextBundle.redAlertXml}`
+            ? `=== 上轮客观审校摘要（${requiresCorrectionBridge ? '保留已验证优点，并为明确缺陷建立本章纠偏闭环' : '保持优点，按证据处理审校点'}） ===\n${contextBundle.redAlertXml}`
             : `=== 上轮红警提醒（仅供结构破冰，严禁破坏放松/亲密意向） ===\n${contextBundle.redAlertXml}`);
+        if (requiresCorrectionBridge) {
+            sections.push([
+                '=== 本章纠偏闭环（A 管宏观诊断；B 只处理本章） ===',
+                'Stage A 的审计结论是问题证据和卷级方向，不是下一章分镜命令。先把其中具体失误与长期方向分开，再对照当前用户输入、人物身份关系、现场事实和最近正文，选择本章真正有因果入口的一至两项具体缺陷，写出本章动作和读者看得见的改善证据。',
+                '本章不可把用户输入平淡当作剧情平淡的理由；输入只决定起手位置与用户亲自表达的意图，仍须由你在成立的因果中安排看点。判断馈赠、机缘或力量来源是否自然，要核对给予者动机、已有铺垫或识别依据、交换与代价、后续关系或风险是否成立；问题在于便利收益没有这些支撑却独自包办人物弧光，不在于馈赠或偶然本身。偶然发现、帮助、教导、招揽和奇物都可作为入口，但必须接出具体因果与人物反应。不得为制造爽点而改写身份、权力关系或既有性格。',
+                '跨卷方向、势力真相或远期兑现若尚无自然入口，本章不得强行兑现；允许明确写“本章无可自然修复事项”，但要说明缺少的因果条件和以后何种已建立事实或新变化构成入口，不能假装已经改善。低权重读者留言中的未来愿望仍可分阶段处理；留言中明确指出的不满意写法属于质量纠偏，不能以“低权重”名义再次原样复发。',
+                '细纲中必须附上这一小段供后续定稿审校逐项核对：',
+                '[本章纠偏核对]',
+                '- 对应审计项与处置：引用 Stage A <director_audit> 的 1.~5. 原编号和具体问题，标明“本章处理/后续铺垫/已由正文解决/本章不适用”并说明理由；不得自造 A1/A2 编号。',
+                '- 当前因果入口：引用本轮输入、现场事实或已建立关系中的实际承接条件。',
+                '- 本章执行变化：说明本章中哪一处人物选择、关系反应、因果推进或信息呈现会改变。',
+                '- 可见验收证据：说明读者能从哪种具体结果确认问题有被修正。',
+                '- 宏观暂缓项与触发条件：只列本章因果未打开的远期事项，并说明以后出现什么已建立事实再推进；无暂缓事项写“无”。若本章确实没有自然入口，则写清原因和具体触发条件，不伪造执行变化或验收证据。',
+            ].join('\n'));
+        }
     }
     if (contextBundle.macroDirectorText) {
         const m = contextBundle.macroMeta;
@@ -160,6 +185,7 @@ export function validateArchitectBlueprint(innerText, rules = {}) {
     const checkPanel = Boolean(rules.blockPanelStats);
     const checkOffscreen = Boolean(rules.blockOffscreenWords);
     const checkProtag = Boolean(rules.blockBareProtag);
+    const requireCorrectionBridge = Boolean(rules.requireCorrectionBridge);
 
     if (!text) {
         issues.push('细纲内容为空');
@@ -188,12 +214,55 @@ export function validateArchitectBlueprint(innerText, rules = {}) {
     if (!lenient && sectionsPresent < 3) {
         issues.push(`缺少核心栏位（${sectionsPresent}/${ARCHITECT_SECTION_MARKERS.length}，缺失：${missingSections.join('、')}）`);
     }
+    if (requireCorrectionBridge) {
+        const correctionLabels = [
+            '[本章纠偏核对]',
+            '对应审计项与处置：',
+            '当前因果入口：',
+            '本章执行变化：',
+            '可见验收证据：',
+            '宏观暂缓项与触发条件：',
+        ];
+        const missingCorrectionLabels = correctionLabels.filter(label => !text.includes(label));
+        if (missingCorrectionLabels.length > 0) {
+            issues.push(`本章纠偏闭环不完整（缺失：${missingCorrectionLabels.join('、')}）`);
+        } else {
+            const fieldValue = label => {
+                const start = text.indexOf(label) + label.length;
+                return text.slice(start).split(/\r?\n/, 1)[0].trim();
+            };
+            const auditDisposition = fieldValue('对应审计项与处置：');
+            const currentEntry = fieldValue('当前因果入口：');
+            const executionChange = fieldValue('本章执行变化：');
+            const visibleEvidence = fieldValue('可见验收证据：');
+            const deferredItems = fieldValue('宏观暂缓项与触发条件：');
+            const hasLinkedAuditDisposition = auditDisposition.split(/\r?\n/).some(line => (
+                /^\s*(?:[-*]\s*)?(?:\*\*)?\[?([1-5])[.．、]\]?(?:\*\*)?\s*.+(?:本章处理|后续铺垫|已由正文解决|本章不适用)/.test(line)
+            ));
+            if (!hasLinkedAuditDisposition) {
+                issues.push('纠偏核对须引用 Stage A 1.~5. 审计编号并为相关问题标明处置');
+            }
+            const noNaturalEntry = /本章无可自然修复事项|本章无自然入口/.test(executionChange);
+            const hasCurrentCorrection = [currentEntry, executionChange, visibleEvidence].every(value => value.length >= 4)
+                && !/^(无|不适用|待定|略|同上)[。；;，,]?$/i.test(visibleEvidence);
+            if (noNaturalEntry) {
+                const explainsMissingCause = /缺少|尚未|未建立|未出现|没有|不存在|未形成|不足/.test(currentEntry);
+                const namesConcreteTrigger = /(?:后续|以后|当|待).{0,40}(?:出现|建立|形成|发生|确认|解锁|触发)/.test(deferredItems);
+                if (currentEntry.length < 8 || !explainsMissingCause || deferredItems.length < 8 || !namesConcreteTrigger) {
+                    issues.push('暂缓本章纠偏时须说明因果阻碍，并给出可执行的后续触发条件');
+                }
+            } else if (!hasCurrentCorrection) {
+                issues.push('本章纠偏须写明因果入口、执行变化和读者可见证据；无自然入口时须明确说明并记录触发条件');
+            }
+        }
+    }
 
     return {
         ok: issues.length === 0,
         issues,
         sectionsPresent,
         sectionsTotal: ARCHITECT_SECTION_MARKERS.length,
+        correctionBridgeRequired: requireCorrectionBridge,
     };
 }
 
@@ -261,6 +330,7 @@ export function parseArchitectResponse(rawContent, { reasoningText = '', rules =
         reasoningText: String(reasoningText ?? '').trim(),
         sectionsPresent: check.sectionsPresent,
         sectionsTotal: check.sectionsTotal,
+        correctionBridgeRequired: check.correctionBridgeRequired,
         chars: blueprintText.length,
     };
 }
