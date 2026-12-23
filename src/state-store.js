@@ -427,16 +427,23 @@ export function summarizeAppealScoreTrend(recentSnapshots = []) {
         scores.push(score);
     }
     let declineSteps = 0;
+    let strictDrops = 0;
+    let peakScore = scores[0] ?? 0;
     for (let index = 0; index < scores.length - 1; index++) {
-        if (scores[index] >= scores[index + 1]) break;
+        if (scores[index] > scores[index + 1]) break;
+        if (scores[index] < scores[index + 1]) {
+            strictDrops++;
+            peakScore = scores[index + 1];
+        }
         declineSteps++;
     }
-    const delta = declineSteps > 0 ? scores[declineSteps] - scores[0] : 0;
+    const delta = strictDrops > 0 ? peakScore - scores[0] : 0;
+    const declining = strictDrops > 0 && delta > 0;
     return {
         scores,
-        declineSteps,
+        declineSteps: declining ? strictDrops : 0,
         delta,
-        declining: declineSteps > 0,
+        declining,
     };
 }
 
