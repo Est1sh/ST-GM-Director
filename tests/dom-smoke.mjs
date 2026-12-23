@@ -727,11 +727,20 @@ async function main() {
         assert.ok(!injected().includes('TEST_BLUEPRINT'), 'failed generation reused the previous blueprint');
         const originalText = ctx.chat[2].mes;
         globalThis.fetch = async () => {
-            ctx.chat[2].mes = 'edited while waiting';
-            return new Response(JSON.stringify({ choices: [{ message: { content: '<gm_director>STALE_RESULT</gm_director>' } }] }));
+            ctx.chat[2].mes = 'edited while waiting by script';
+            return new Response(JSON.stringify({ choices: [{ message: { content: '<gm_director>SCRIPT_MUTATED_OK</gm_director>' } }] }));
         };
-        assert.equal(await api.runDirector({ mode: 'auto' }), null, 'late Stage A response accepted after editing');
-        assert.ok(!JSON.stringify(ctx.chatMetadata).includes('STALE_RESULT'));
+        const mutatedSaved = await api.runDirector({ mode: 'auto' });
+        assert.ok(mutatedSaved && mutatedSaved.directorText.includes('SCRIPT_MUTATED_OK'), 'Stage A must survive same-floor/same-swipe script mutations');
+        assert.ok(JSON.stringify(ctx.chatMetadata).includes('SCRIPT_MUTATED_OK'));
+        const origSwipe = ctx.chat[2].swipe_id ?? 0;
+        globalThis.fetch = async () => {
+            ctx.chat[2].swipe_id = origSwipe + 1;
+            return new Response(JSON.stringify({ choices: [{ message: { content: '<gm_director>STALE_SWIPE_RESULT</gm_director>' } }] }));
+        };
+        assert.equal(await api.runDirector({ mode: 'auto' }), null, 'late Stage A response accepted after swipe switch');
+        assert.ok(!JSON.stringify(ctx.chatMetadata).includes('STALE_SWIPE_RESULT'));
+        ctx.chat[2].swipe_id = origSwipe;
         ctx.chat[2].mes = originalText;
         globalThis.fetch = mockFetch;
         Object.assign(cfg, originalSettings);

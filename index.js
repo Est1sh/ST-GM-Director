@@ -136,7 +136,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     architectModel: '', // empty = inherit profile model
     temperature: 0.7,
     maxTokens: 32000,
-    timeoutSec: 240,
+    timeoutSec: 360,
     stream: true,
     autoRetryCount: 2,
     historyTurns: 10,
@@ -192,7 +192,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     chapterArchitectEnabled: false,
     architectReasoningEffort: 'inherit', // inherit | off | low | medium | high
     architectMaxTokens: 32000,
-    architectTimeoutSec: 90,
+    architectTimeoutSec: 240,
     architectRetryCount: 1,
     architectTemperature: 0.75,
     architectRegenMode: 'adaptive', // adaptive | always | reuse
@@ -1237,12 +1237,30 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
         fingerprint: targetFingerprint,
     }, '正在生成当前楼的总编笔记。');
 
+    let staleLogged = false;
+    const logStaleCancel = (reason) => {
+        if (staleLogged) return;
+        staleLogged = true;
+        runtimeLog.add({
+            stage: 'A', level: 'warn', event: 'cancel', model: profile.model || '',
+            summary: `Stage A 已取消（${floorTag}）：${reason}`,
+        });
+    };
     const staleTarget = () => {
-        if (runningAbort !== ctrl || ctrl.signal.aborted || getContext()?.chatId !== targetChatId) return true;
+        if (runningAbort !== ctrl || ctrl.signal.aborted) {
+            logStaleCancel('被新请求取代或手动取消');
+            return true;
+        }
+        if (getContext()?.chatId !== targetChatId) {
+            logStaleCancel('对话已切换');
+            return true;
+        }
         if (effectiveMode === 'genesis') return false;
         const live = getContext()?.chat?.[targetFloor];
-        if (live && !live.is_user && !live.is_system && normalizeSwipeId(live) === targetSwipeId
-            && computeMessageFingerprint(live.mes) === targetFingerprint) return false;
+        if (live && !live.is_user && !live.is_system && normalizeSwipeId(live) === targetSwipeId) {
+            return false;
+        }
+        logStaleCancel(!live ? '目标楼层已不存在' : '目标 Swipe 已切换');
         syncTimelineAndPrompt();
         if (!architectAbort) hideTopToast();
         return true;
@@ -1342,10 +1360,12 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
         const endCtx = getContext();
         if (staleTarget()) return null;
 
+        const liveTargetMsg = effectiveMode === 'genesis' ? null : endCtx?.chat?.[targetFloor];
+        const savedFingerprint = liveTargetMsg ? computeMessageFingerprint(liveTargetMsg.mes) : targetFingerprint;
         const saved = saveSnapshot(endCtx.chatMetadata, {
             floorIndex: effectiveMode === 'genesis' ? 0 : targetFloor,
             swipeId: effectiveMode === 'genesis' ? 0 : targetSwipeId,
-            messageFingerprint: targetFingerprint,
+            messageFingerprint: savedFingerprint,
             directorText: res.parsed.directorText,
             auditText: res.parsed.auditText,
             reasoningText: res.parsed.reasoningText,
@@ -3260,7 +3280,7 @@ function mountFloatingModal() {
                                         <label>细纲重试次数（0~2）/ 超时(s) / MaxTok</label>
                                         <div class="st-gmdp-triple-grid">
                                             <input type="number" id="st-gmdp-arch-retry" min="0" max="2" value="${cfg.architectRetryCount}" />
-                                            <input type="number" id="st-gmdp-arch-timeout" min="15" max="180" value="${cfg.architectTimeoutSec}" />
+                                            <input type="number" id="st-gmdp-arch-timeout" min="15" max="600" value="${cfg.architectTimeoutSec}" />
                                             <input type="number" id="st-gmdp-arch-maxtok" min="1024" max="65536" step="512" value="${cfg.architectMaxTokens}" />
                                         </div>
                                     </div>
@@ -3811,7 +3831,7 @@ function mountFloatingModal() {
     bindVal('#st-gmdp-retry', 'autoRetryCount', v => Math.max(0, Math.min(5, Math.floor(Number(v) || 0))));
     bindVal('#st-gmdp-temp', 'temperature', v => parseFinite(v, 0.7, 0, 2));
     bindVal('#st-gmdp-maxtok', 'maxTokens', v => Math.max(512, Math.min(128000, Math.floor(parseFinite(v, 32000, 512, 128000)))));
-    bindVal('#st-gmdp-timeout', 'timeoutSec', v => Math.max(15, Math.min(600, Math.floor(parseFinite(v, 240, 15, 600)))));
+    bindVal('#st-gmdp-timeout', 'timeoutSec', v => Math.max(15, Math.min(600, Math.floor(parseFinite(v, 360, 15, 600)))));
     bindVal('#st-gmdp-turns', 'historyTurns', v => Math.floor(parseFinite(v, 10, 1, 50)), syncQuickWords);
     bindVal('#st-gmdp-response-format', 'responseFormat', v => ['xml', 'json', 'json_object'].includes(v) ? v : 'xml');
     bindVal('#st-gmdp-director-interval', 'directorUpdateInterval', v => normalizeDirectorUpdateInterval(v), renderOverviewAndOrb);
@@ -3819,7 +3839,7 @@ function mountFloatingModal() {
     bindVal('#st-gmdp-arch-model', 'architectModel', v => String(v || '').trim());
     bindVal('#st-gmdp-arch-effort', 'architectReasoningEffort', v => (['off', 'low', 'medium', 'high'].includes(v) ? v : 'inherit'));
     bindVal('#st-gmdp-arch-retry', 'architectRetryCount', v => Math.max(0, Math.min(2, Math.floor(Number(v) || 0))));
-    bindVal('#st-gmdp-arch-timeout', 'architectTimeoutSec', v => Math.max(15, Math.min(180, Math.floor(Number(v) || 90))));
+    bindVal('#st-gmdp-arch-timeout', 'architectTimeoutSec', v => Math.max(15, Math.min(600, Math.floor(Number(v) || 240))));
     bindVal('#st-gmdp-arch-maxtok', 'architectMaxTokens', v => Math.max(1024, Math.min(65536, Math.floor(parseFinite(v, 32000, 1024, 65536)))));
     bindVal('#st-gmdp-combat-start', 'combatStartRegex', v => String(v || '').trim());
     bindVal('#st-gmdp-combat-end', 'combatEndRegex', v => String(v || '').trim());
@@ -4235,7 +4255,7 @@ function mountFloatingModal() {
                 } else if (k === 'architectMaxTokens') {
                     s.architectMaxTokens = Math.floor(parseFinite(v, DEFAULT_SETTINGS.architectMaxTokens, 1024, 65536));
                 } else if (k === 'architectTimeoutSec') {
-                    s.architectTimeoutSec = Math.floor(parseFinite(v, DEFAULT_SETTINGS.architectTimeoutSec, 15, 180));
+                    s.architectTimeoutSec = Math.floor(parseFinite(v, DEFAULT_SETTINGS.architectTimeoutSec, 15, 600));
                 } else if (k === 'architectRetryCount') {
                     s.architectRetryCount = Math.floor(parseFinite(v, DEFAULT_SETTINGS.architectRetryCount, 0, 2));
                 } else {

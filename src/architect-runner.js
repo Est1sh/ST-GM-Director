@@ -289,7 +289,7 @@ export async function executeChapterArchitectRun({
     });
 
     try {
-        const timeoutSec = Math.max(15, Math.min(180, Math.floor(Number(cfg.architectTimeoutSec) || 90)));
+        const timeoutSec = Math.max(15, Math.min(600, Math.floor(Number(cfg.architectTimeoutSec) || 240)));
         onPreparing?.({ model: effectiveModel, userTurn });
         const bundle = await prepareContext(
             { ...ctx, chat: liveChat },
