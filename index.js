@@ -858,8 +858,7 @@ function renderPipelineStatus() {
     const bRun = runs.stageB;
     const aMatches = Boolean(aRun && latestAssistant >= 0
         && aRun.floorIndex === latestAssistant
-        && aRun.swipeId === normalizeSwipeId(chat[latestAssistant])
-        && (!aRun.fingerprint || aRun.fingerprint === computeMessageFingerprint(chat[latestAssistant]?.mes)));
+        && aRun.swipeId === normalizeSwipeId(chat[latestAssistant]));
     const bMatches = Boolean(bRun && latestUser
         && bRun.floorIndex === latestUser.floorIndex
         && bRun.fingerprint === latestUser.fingerprint);
@@ -4599,16 +4598,14 @@ async function flushAutoDirectorRun() {
 
     const runningStatus = ctx.chatMetadata?.[SETTINGS_KEY]?.pipelineStatus?.stageA;
     const swipeId = normalizeSwipeId(message);
-    const fingerprint = computeMessageFingerprint(message.mes);
-    const signature = `${ctx.chatId || ''}:${floorIndex}:${swipeId}:${fingerprint}`;
+    const signature = `${ctx.chatId || ''}:${floorIndex}:${swipeId}`;
     if (signature === autoDirectorLastAttemptSignature) {
         autoDirectorPending = false;
         return;
     }
     if (runningStatus?.status === 'running'
         && runningStatus.floorIndex === floorIndex
-        && runningStatus.swipeId === swipeId
-        && runningStatus.fingerprint === fingerprint) return;
+        && runningStatus.swipeId === swipeId) return;
 
     autoDirectorLastAttemptSignature = signature;
     autoDirectorPromise = Promise.resolve(runDirector({ mode: 'auto', floorIndex }));
