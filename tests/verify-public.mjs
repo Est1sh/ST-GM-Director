@@ -110,7 +110,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.6.1');
+    assert.equal(manifest.version, '1.6.2');
     assert.equal(APP_VERSION, manifest.version);
     assert.equal(fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim(), manifest.version);
     assert.equal(manifest.auto_update, true);
@@ -150,7 +150,7 @@ test('static purity: manifest & namespace & zero private couplings', () => {
         'src/edition.js', 'src/state-store.js', 'src/reader-notes.js', 'src/prompt-presets.js',
         'src/director-prompt.js', 'src/architect-prompt.js', 'src/response-format.js', 'src/director-api.js',
         'src/context-builder.js', 'src/architect-runner.js', 'src/worldbook-reader.js',
-        'src/transport-guards.js', 'src/runtime-log.js',
+        'src/transport-guards.js', 'src/runtime-log.js', 'src/onboarding-tour.js',
     ];
     const hostLeakRe = /(?:(?:^|[\s"'`(=])[a-zA-Z]:\\|(?:^|[\s"'`(=])[a-zA-Z]:\/(?!\/)|\/Users\/|Administrator\b|sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/;
     const attributionLeakRe = /(?:双马尾|twintail|v5\.6\.3)/i;
@@ -1568,6 +1568,26 @@ test('v1.6.1 schema=9 upgrades cached v8 builtins & prominent update prompt wiri
     assert.ok(idxSrc.includes('st-gmdp-orb-update-dot'), 'floating orb update indicator dot missing');
     assert.ok(idxSrc.includes('data-upd-action="skip"') && idxSrc.includes('data-upd-action="later"') && idxSrc.includes('data-upd-action="update"'), 'update popup actions incomplete');
     assert.ok(idxSrc.includes('maybeCheckForUpdate(false, { promptOnUpdate: true })'), 'startup silent update check missing');
+});
+
+// v1.6.2 interactive 6-step spotlight onboarding tour & guide copy sync
+test('v1.6.2 onboarding tour module, selectors, default-off Stage B & stale guide copy cleanup', async () => {
+    const tourMod = await import('../src/onboarding-tour.js');
+    assert.equal(Array.isArray(tourMod.ONBOARDING_TOUR_STEPS), true);
+    assert.equal(tourMod.ONBOARDING_TOUR_STEPS.length, 6);
+    assert.equal(typeof tourMod.createOnboardingTour, 'function');
+
+    const idxSrc = fs.readFileSync(path.join(ROOT, 'index.js'), 'utf8');
+    assert.ok(idxSrc.includes('chapterArchitectEnabled: false'), 'Stage B must remain OFF by default');
+    assert.ok(idxSrc.includes('onboardingTourDone: false'), 'DEFAULT_SETTINGS must include onboardingTourDone');
+    assert.ok(!idxSrc.includes('4 套风味预设'), 'stale "4 套风味预设" copy must be removed');
+    assert.ok(!idxSrc.includes('默认 <code>off</code>（最稳）'), 'stale reasoning_effort default off copy must be removed');
+    assert.ok(idxSrc.includes('st-gmdp-guide-apply-full') && idxSrc.includes('st-gmdp-guide-replay-tour') && idxSrc.includes('st-gmdp-onb-tour'));
+    for (const step of tourMod.ONBOARDING_TOUR_STEPS) {
+        assert.ok(idxSrc.includes(`id="st-gmdp-${step.targetSuffix}"`), `missing tour target #st-gmdp-${step.targetSuffix} in index.js`);
+    }
+    const cssSrc = fs.readFileSync(path.join(ROOT, 'style.css'), 'utf8');
+    assert.ok(cssSrc.includes('.st-gmdp-tour-ring') && cssSrc.includes('.st-gmdp-tour-bubble.is-mobile'));
 });
 
 for (const suite of ['api-regression.mjs', 'architect-regression.mjs']) {

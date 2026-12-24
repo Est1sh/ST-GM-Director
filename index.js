@@ -111,6 +111,7 @@ import {
     detectExtensionFolderName,
     triggerExtensionUpdate,
 } from './src/update-checker.js';
+import { createOnboardingTour } from './src/onboarding-tour.js';
 
 const RUNTIME_SYM = Symbol.for(edition.runtime);
 const UI = edition.ui;
@@ -212,6 +213,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     // Optional transport compatibility guards (all default OFF)
     transportGuards: { ...DEFAULT_TRANSPORT_GUARDS },
     ignoredUpdateVersion: '',
+    onboardingTourDone: false,
     ...edition.defaults,
 });
 
@@ -235,6 +237,63 @@ let activeChatNoteTask = null;
 let activeStickyNoteTask = null;
 let activeGlobalNoteTask = null;
 let resizeClampBound = false;
+let onboardingTour = null;
+let tourAutoShownThisSession = false;
+let tourAutoTimer = null;
+
+function hasConfiguredDirectorApi(ctx = getContext(), cfg = getSettings()) {
+    const effective = requestSettings(ctx, cfg);
+    const prof = resolveApiProfile(effective, effective.activeProfileId);
+    return Boolean(normalizeBaseUrl(prof.apiUrl) && String(prof.model || '').trim());
+}
+
+function applyFullSerializedStarter() {
+    const s = getSettings();
+    s.enabled = true;
+    s.autoRunAfterTurn = true;
+    s.chapterArchitectEnabled = true;
+    s.architectRegenMode = 'adaptive';
+    s.architectReuseOnRegenerate = true;
+    saveSettings();
+    applyExtensionPrompt(null);
+    renderOverviewAndOrb();
+    const hasWords = Number(s.targetMinWords) > 0 || Number(s.targetMaxWords) > 0 || Boolean(String(s.targetWordMacro || '').trim());
+    showTopToast(
+        'ready',
+        '已切至：完整追更档',
+        hasWords ? '已开启单章细纲 + 智能复用。首次安装后请按 Ctrl + F5 完整刷新酒馆。' : '已开启单章细纲 + 智能复用，请在总览填入目标正文字数（并确保首次安装后按 Ctrl + F5 刷新）。',
+        { autoHideMs: 4200 },
+    );
+}
+
+function ensureOnboardingTour() {
+    if (onboardingTour) return onboardingTour;
+    onboardingTour = createOnboardingTour({
+        prefix: UI,
+        getRoot: () => modalRootEl,
+        setActiveTab,
+        getState: () => {
+            const s = getSettings();
+            return {
+                chapterArchitectEnabled: Boolean(s.chapterArchitectEnabled),
+                hasTargetWords: Number(s.targetMinWords) > 0 || Number(s.targetMaxWords) > 0 || Boolean(String(s.targetWordMacro || '').trim()),
+            };
+        },
+        onApplyFullPreset: applyFullSerializedStarter,
+        onComplete: () => {
+            const s = getSettings();
+            s.onboardingTourDone = true;
+            saveSettings();
+            showTopToast('ready', '新手导览已完成', '随时可在「新手教程」点击「重放气泡导览」。', { autoHideMs: 2600 });
+        },
+        onSkip: () => {
+            const s = getSettings();
+            s.onboardingTourDone = true;
+            saveSettings();
+        },
+    });
+    return onboardingTour;
+}
 
 function armPendingTurnNote(readerInfo, ctx = getContext()) {
     if (!readerInfo?.xml || readerInfo.scope !== 'turn') return null;
@@ -2586,10 +2645,27 @@ function openModal(tab = 'overview') {
     setActiveTab(tab);
     renderUpdateBanner();
     void maybeCheckForUpdate(true, { promptOnUpdate: true });
+    const cfg = getSettings();
+    if (!cfg.onboardingTourDone && !tourAutoShownThisSession && !hasConfiguredDirectorApi(getContext(), cfg)) {
+        tourAutoShownThisSession = true;
+        if (tourAutoTimer) clearTimeout(tourAutoTimer);
+        tourAutoTimer = setTimeout(() => {
+            tourAutoTimer = null;
+            if (modalOpen && !hasConfiguredDirectorApi(getContext(), getSettings())) {
+                ensureOnboardingTour().start(0);
+            }
+        }, 120);
+        tourAutoTimer?.unref?.();
+    }
 }
 
 function closeModal() {
     if (!modalRootEl) return;
+    if (tourAutoTimer) {
+        clearTimeout(tourAutoTimer);
+        tourAutoTimer = null;
+    }
+    onboardingTour?.stop(false, 'close');
     activeChatNoteTask?.flush();
     activeGlobalNoteTask?.flush();
     document.getElementById('st-gmdp-confirm-backdrop')?.remove();
@@ -2803,7 +2879,10 @@ function mountFloatingModal() {
                         <div class="st-gmdp-onboarding is-hidden" id="st-gmdp-onboarding-banner">
                             <div class="st-gmdp-onboarding-head">
                                 <span class="st-gmdp-onboarding-title"><i class="fa-solid fa-compass" style="color:var(--gmdp-accent);"></i> 首次使用 · 3 步快速启动（配置好自动隐藏）</span>
-                                <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-onb-guide"><i class="fa-solid fa-graduation-cap"></i> 打开〈新手教程〉</button>
+                                <div class="st-gmdp-btn-row">
+                                    <button type="button" class="st-gmdp-btn st-gmdp-btn-sm st-gmdp-btn-primary" id="st-gmdp-onb-tour"><i class="fa-solid fa-route"></i> 开始 1 分钟气泡导览</button>
+                                    <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-onb-guide"><i class="fa-solid fa-graduation-cap"></i> 打开〈新手教程〉</button>
+                                </div>
                             </div>
                             <div class="st-gmdp-step-grid">
                                 <div class="st-gmdp-step-card" data-onb-step="1">
@@ -2832,7 +2911,7 @@ function mountFloatingModal() {
                                     <span id="st-gmdp-note-active-badge" class="st-gmdp-pill">读者便签未启用</span>
                                 </div>
                             </div>
-                            <div class="st-gmdp-toggle-grid" role="group" aria-label="推演开关">
+                            <div class="st-gmdp-toggle-grid" id="st-gmdp-console-toggles" role="group" aria-label="推演开关">
                                 ${toggleButton('enabled', '启用注入', 'power-off', cfg.enabled)}
                                 ${toggleButton('autorun', '定稿自动推演', 'arrows-rotate', cfg.autoRunAfterTurn)}
                                 ${toggleButton('arch-quick', '发包前单章细纲', 'list-check', cfg.chapterArchitectEnabled)}
@@ -2872,13 +2951,15 @@ function mountFloatingModal() {
                                 </div>
                             </div>
                             <div class="st-gmdp-field-grid-3">
-                                <div class="st-gmdp-field">
-                                    <label>目标单章最小字数（0=动态）</label>
-                                    <input type="number" id="st-gmdp-ov-min-words" min="0" max="50000" step="100" value="${cfg.targetMinWords}" />
-                                </div>
-                                <div class="st-gmdp-field">
-                                    <label>目标单章最大字数（0=动态）</label>
-                                    <input type="number" id="st-gmdp-ov-max-words" min="0" max="50000" step="100" value="${cfg.targetMaxWords}" />
+                                <div class="st-gmdp-span-2 st-gmdp-tour-subgrid" id="st-gmdp-ov-words-group">
+                                    <div class="st-gmdp-field">
+                                        <label>目标单章最小字数（0=动态）</label>
+                                        <input type="number" id="st-gmdp-ov-min-words" min="0" max="50000" step="100" value="${cfg.targetMinWords}" />
+                                    </div>
+                                    <div class="st-gmdp-field">
+                                        <label>目标单章最大字数（0=动态）</label>
+                                        <input type="number" id="st-gmdp-ov-max-words" min="0" max="50000" step="100" value="${cfg.targetMaxWords}" />
+                                    </div>
                                 </div>
                                 <div class="st-gmdp-field">
                                     <label>读取历史楼层数（1~50）</label>
@@ -2897,7 +2978,7 @@ function mountFloatingModal() {
                                         <option value="preset_slot" ${cfg.injectPosition === 'preset_slot' ? 'selected' : ''}>预设占位符</option>
                                     </select>
                                 </div>
-                                <div class="st-gmdp-field st-gmdp-span-3">
+                                <div class="st-gmdp-field st-gmdp-span-3" id="st-gmdp-ov-mode-group">
                                     <label>叙事主导权（双边一键切换，随时可改）</label>
                                     <div class="st-gmdp-mode-grid" id="st-gmdp-ov-narrative-mode" role="group" aria-label="叙事主导权">
                                         <button type="button" class="st-gmdp-mode-card ${(cfg.narrativeMode || 'immersive') === 'immersive' ? 'is-active' : ''}" data-narrative-mode="immersive">
@@ -2948,7 +3029,8 @@ function mountFloatingModal() {
                             <div class="st-gmdp-card-head">
                                 <span class="st-gmdp-card-title"><i class="fa-solid fa-graduation-cap"></i> 新手教程 · 3 分钟上手追更总编</span>
                                 <div class="st-gmdp-btn-row">
-                                    <button type="button" class="st-gmdp-btn st-gmdp-btn-sm st-gmdp-btn-primary" id="st-gmdp-guide-to-settings"><i class="fa-solid fa-plug"></i> 去配 API</button>
+                                    <button type="button" class="st-gmdp-btn st-gmdp-btn-sm st-gmdp-btn-primary" id="st-gmdp-guide-replay-tour"><i class="fa-solid fa-route"></i> 重放气泡导览</button>
+                                    <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-guide-to-settings"><i class="fa-solid fa-plug"></i> 去配 API</button>
                                     <button type="button" class="st-gmdp-btn st-gmdp-btn-sm" id="st-gmdp-guide-copy-diag"><i class="fa-solid fa-stethoscope"></i> 复制脱敏诊断</button>
                                 </div>
                             </div>
@@ -2980,10 +3062,34 @@ function mountFloatingModal() {
                                     <tr>
                                         <td><strong>你的掌控权</strong></td>
                                         <td>想改导演理念只能硬改代码，要么被写死单一口味。</td>
-                                        <td class="st-gmdp-compare-win">内置 4 套风味预设 + 全模块可自由编辑导入导出 + 低权重「读者留言板」随手调口味。</td>
+                                        <td class="st-gmdp-compare-win">内置 3 套完整风味预设 + 全模块可自由编辑导入导出 + 双权重「读者便签」随手调口味。</td>
                                     </tr>
                                 </tbody>
                             </table>
+                        </div>
+
+                        <div class="st-gmdp-card">
+                            <div class="st-gmdp-card-title"><i class="fa-solid fa-sliders"></i> 起步配置推荐 · 要不要开「发包前单章细纲」？</div>
+                            <div class="st-gmdp-hint">默认关闭细纲（Stage B），防止新手刚安装就额外多耗 1 次 API 调用或被等待时间吓到。按你的预算和体验偏好任选其一即可：</div>
+                            <div class="st-gmdp-start-profiles">
+                                <div class="st-gmdp-start-profile">
+                                    <div class="st-gmdp-start-profile-head">
+                                        <span>省钱尝鲜档（默认）</span>
+                                        <span class="st-gmdp-pill">每轮 1 次调用</span>
+                                    </div>
+                                    <div>只开 <strong>Stage A 事后总编</strong>（定稿后异步盘大局、打分、追伏笔），不拖慢发消息速度；适合先验证 API 与文风感受。</div>
+                                </div>
+                                <div class="st-gmdp-start-profile is-featured">
+                                    <div class="st-gmdp-start-profile-head">
+                                        <span>完整追更档（推荐体验）</span>
+                                        <span class="st-gmdp-pill">双阶完全体</span>
+                                    </div>
+                                    <div>开启 <strong>Stage B 发包前单章细纲</strong> + <code>智能复用</code> + 填好目标正文字数；首次安装后须按 <strong><code>Ctrl + F5</code></strong> 完整刷新酒馆以加载原生拦截器。</div>
+                                    <div class="st-gmdp-btn-row" style="margin-top:4px;">
+                                        <button type="button" class="st-gmdp-btn st-gmdp-btn-sm st-gmdp-btn-primary" id="st-gmdp-guide-apply-full"><i class="fa-solid fa-bolt"></i> 一键开启完整追更档</button>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
 
                         <div class="st-gmdp-card">
@@ -3085,7 +3191,7 @@ function mountFloatingModal() {
                             </div>
                             <div class="st-gmdp-btn-row">
                                 <button type="button" class="st-gmdp-btn st-gmdp-btn-primary" id="st-gmdp-guide-copy-diag-2"><i class="fa-solid fa-copy"></i> 一键复制脱敏诊断报告</button>
-                                <button type="button" class="st-gmdp-btn" id="st-gmdp-guide-to-presets"><i class="fa-solid fa-scroll"></i> 切换 4 套风味预设</button>
+                                <button type="button" class="st-gmdp-btn" id="st-gmdp-guide-to-presets"><i class="fa-solid fa-scroll"></i> 切换 3 套风味预设</button>
                                 <button type="button" class="st-gmdp-btn" id="st-gmdp-guide-to-notes"><i class="fa-regular fa-comments"></i> 试试双权重便签</button>
                             </div>
                         </div>
@@ -3103,7 +3209,7 @@ function mountFloatingModal() {
                                         <tr><td><strong>API 配置 / 配置名称</strong></td><td>一组可重复使用的连接信息；Stage A 选择此配置，Stage B 默认沿用，也可在下方单独指定另一组。</td><td>多模型或多服务商时分别建配置</td></tr>
                                         <tr><td><strong>API Base URL / API Key / 模型名称</strong></td><td>分别是接口地址、鉴权密钥和服务商要求的模型 ID。Base URL 通常以 <code>/v1</code> 结尾；模型列表拉取失败时可直接手填。</td><td>按服务商文档填写</td></tr>
                                         <tr><td><strong>请求通道：后端代理 / 浏览器直连</strong></td><td>后端代理由酒馆服务器代发，通常更少遇到浏览器跨域问题；浏览器直连由页面直接访问服务商，适用于必须带自定义请求头等情况。代理模式的“拉取模型”不转发自定义请求头。</td><td>默认后端代理；按接口要求切换</td></tr>
-                                        <tr><td><strong>reasoning_effort</strong></td><td>控制支持“深度思考”的模型想多久。很多普通中转站/模型不支持这个参数，乱开会直接报错。</td><td>默认 <code>off</code>（最稳）</td></tr>
+                                        <tr><td><strong>reasoning_effort</strong></td><td>控制支持“深度思考”的模型想多久。部分旧中转站/模型不支持该参数，报错时请切回 <code>off</code>。</td><td>默认 <code>medium</code>（报错切 <code>off</code>）</td></tr>
                                         <tr><td><strong>温度 / 最大输出 / 超时</strong></td><td>温度影响输出随机度；最大输出限制单次回包长度；超时是请求最多等待时间。日志出现 <code>finish_reason=length</code> 时优先检查最大输出。</td><td>先用默认值；截断时再调大输出上限</td></tr>
                                         <tr><td><strong>Stage A / Stage B 重试次数</strong></td><td>表示失败后额外请求次数，不含首次请求。两阶段都能重试解析校验、网络/超时和 429/5xx；Stage A 默认 <code>2</code>（最多 <code>5</code>），细纲默认 <code>1</code>（最多 <code>2</code>）。错误日志会记录每次原因；每次重试都会额外请求并消耗额度。</td><td>建议保持默认；费用敏感可设为 <code>0</code></td></tr>
                                         <tr><td><strong>额外请求头 / 额外请求体 JSON</strong></td><td>给特殊服务商追加自定义 Header 或请求参数，必须是 JSON 对象。用来填写服务商文档明确要求的字段；重复设置核心参数可能覆盖默认行为。</td><td>普通接口留空；先确认字段名</td></tr>
@@ -3238,7 +3344,7 @@ function mountFloatingModal() {
 
                     <!-- Settings -->
                     <section class="st-gmdp-pane" data-pane="settings">
-                        <div class="st-gmdp-card">
+                        <div class="st-gmdp-card" id="st-gmdp-api-card">
                             <div class="st-gmdp-card-head">
                                 <span class="st-gmdp-card-title">API 连接配置（支持多配置 Profile）</span>
                                 <div class="st-gmdp-btn-row">
@@ -3687,6 +3793,9 @@ function mountFloatingModal() {
             });
         }
     });
+    bd.querySelector('#st-gmdp-onb-tour')?.addEventListener('click', () => ensureOnboardingTour().start(0));
+    bd.querySelector('#st-gmdp-guide-replay-tour')?.addEventListener('click', () => ensureOnboardingTour().start(0));
+    bd.querySelector('#st-gmdp-guide-apply-full')?.addEventListener('click', () => applyFullSerializedStarter());
     bd.querySelector('#st-gmdp-onb-guide')?.addEventListener('click', () => setActiveTab('guide'));
     bd.querySelector('#st-gmdp-onb-step1')?.addEventListener('click', () => { setActiveTab('settings'); bd.querySelector('#st-gmdp-api-url')?.focus(); });
     bd.querySelector('#st-gmdp-onb-step2')?.addEventListener('click', () => { setActiveTab('settings'); bd.querySelector('#st-gmdp-test-api')?.focus(); });
