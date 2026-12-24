@@ -110,7 +110,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.6.0');
+    assert.equal(manifest.version, '1.6.1');
     assert.equal(APP_VERSION, manifest.version);
     assert.equal(fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim(), manifest.version);
     assert.equal(manifest.auto_update, true);
@@ -299,7 +299,7 @@ test('index.js regression gates: turn-note survival, debounce, foreground recove
     assert.ok(fs.readFileSync(path.join(ROOT, 'src/director-api.js'), 'utf8').includes('looksLikeSsePayload'), 'Director API must detect SSE even when the content type is mislabeled');
     assert.ok(idx.includes("actionLabel: '查看日志与排错'"), 'Failure toast must link to runtime logs');
     assert.ok(idx.includes('发给大纲（Stage A）') && idx.includes('发给细纲（Stage B）'), 'Reader note routing must distinguish outline and chapter blueprint');
-    assert.ok(idx.includes("id=\"st-gmdp-update-check-btn\"") && idx.includes('void maybeCheckForUpdate(true)'), 'Public edition must support manual and forced open-time update checks');
+    assert.ok(idx.includes("id=\"st-gmdp-update-check-btn\"") && idx.includes('void maybeCheckForUpdate(true, { promptOnUpdate: true })'), 'Public edition must support manual and forced open-time update checks');
     assert.match(idx, /architectRetryCount: 1/);
     assert.ok(idx.includes('function toggleButton(') && idx.includes('aria-checked'), 'Main controls must use accessible state buttons');
     assert.ok(fs.readFileSync(path.join(ROOT, 'style.css'), 'utf8').includes('.st-gmdp-toggle[aria-checked="true"]'), 'active controls must use the main accent state');
@@ -1341,7 +1341,7 @@ await (async () => {
     const { resolveBoundCharacterWorldbookNames, loadCharacterWorldbookBundle } = await import('../src/worldbook-reader.js');
     const { buildArchitectContextBundle, computeArchitectContextFingerprint } = await import('../src/context-builder.js');
     const { createBuiltinPresets, assemblePresetSystemPrompt, PRESET_SCHEMA_VERSION: v130Schema } = await import('../src/prompt-presets.js');
-    assert.equal(v130Schema, 8);
+    assert.equal(v130Schema, 9);
     const { extractTolerantXmlTag } = await import('../src/response-format.js');
     const stageATags = ['rebuild_verdict', 'appeal_score', 'dropoff_risk', 'director_audit', 'gm_director'];
     const strayAuditRaw = '<director_audit>5. 上一轮 <gm_director> 笔记在[2.]留了空壳。</director_audit><gm_director>[1.] A\n[2.] B [1/5]\n[3.] C\n[4.] D\n[5.] E\n[6.] F</gm_director>';
@@ -1541,6 +1541,33 @@ rebuild_verdict: KEEP_EVOLVE
 
     // Honest failure guard: gibberish without tags/sections must still throw
     assert.throws(() => parseArchitectResponse('这是一段没有标签也没有五栏结构的普通废话，长度勉强凑够八十个字但根本不是合法的单章细纲骨架内容因此必须诚实报错不能假装成功。'.repeat(2)));
+});
+
+// v1.6.1 schema=9 migration gate (ensures v1.5.6 anti-tool-NPC & v1.6.0 anti-GPS refresh cached schema=8 builtins) & prominent update popup wiring
+test('v1.6.1 schema=9 upgrades cached v8 builtins & prominent update prompt wiring', () => {
+    assert.ok(PRESET_SCHEMA_VERSION >= 9, `PRESET_SCHEMA_VERSION must be >= 9 (got ${PRESET_SCHEMA_VERSION})`);
+    const staleSettings = {
+        activePresetId: 'full_serialized',
+        promptPresets: [
+            { id: 'full_serialized', name: '旧缓存', builtin: true, schemaVersion: 8, stageA: [], stageB: [] },
+            { id: 'custom_keep', name: '自定义保留', builtin: false, schemaVersion: 5, stageA: [{ id: 'a', enabled: true, content: 'x' }], stageB: [] },
+        ],
+    };
+    ensurePresetsV121(staleSettings);
+    const refreshed = staleSettings.promptPresets.find(p => p.id === 'full_serialized');
+    assert.equal(refreshed.schemaVersion, PRESET_SCHEMA_VERSION);
+    const aText = refreshed.stageA.map(m => m.content).join('\n');
+    const bText = refreshed.stageB.map(m => m.content).join('\n');
+    assert.ok(aText.includes('双向人性灰度') && aText.includes('反 GPS 直达'), 'upgraded Stage A must carry v1.5.6 & v1.6.0 axioms');
+    assert.ok(bText.includes('反 GPS 直达'), 'upgraded Stage B must carry v1.6.0 anti-GPS axiom');
+    assert.ok(staleSettings.promptPresets.some(p => p.id === 'custom_keep' && p.builtin === false), 'custom preset must be preserved');
+
+    const idxSrc = fs.readFileSync(path.join(ROOT, 'index.js'), 'utf8');
+    assert.ok(idxSrc.includes('ignoredUpdateVersion'), 'DEFAULT_SETTINGS must include ignoredUpdateVersion');
+    assert.ok(idxSrc.includes('st-gmdp-update-modal-backdrop'), 'prominent update prompt modal missing');
+    assert.ok(idxSrc.includes('st-gmdp-orb-update-dot'), 'floating orb update indicator dot missing');
+    assert.ok(idxSrc.includes('data-upd-action="skip"') && idxSrc.includes('data-upd-action="later"') && idxSrc.includes('data-upd-action="update"'), 'update popup actions incomplete');
+    assert.ok(idxSrc.includes('maybeCheckForUpdate(false, { promptOnUpdate: true })'), 'startup silent update check missing');
 });
 
 for (const suite of ['api-regression.mjs', 'architect-regression.mjs']) {

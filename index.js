@@ -211,6 +211,7 @@ const DEFAULT_SETTINGS = Object.freeze({
 
     // Optional transport compatibility guards (all default OFF)
     transportGuards: { ...DEFAULT_TRANSPORT_GUARDS },
+    ignoredUpdateVersion: '',
     ...edition.defaults,
 });
 
@@ -2329,9 +2330,134 @@ const updateState = {
     updated: false,
     shortCommitHash: '',
     error: '',
+    promptDismissedVersion: '',
 };
 
+function closeUpdatePromptModal() {
+    if (typeof document === 'undefined') return;
+    document.getElementById('st-gmdp-update-modal-backdrop')?.remove();
+}
+
+function renderUpdatePromptModal() {
+    if (!edition.updates || typeof document === 'undefined') return;
+    const bd = document.getElementById('st-gmdp-update-modal-backdrop');
+    if (!bd) return;
+    if (!updateState.hasUpdate && !updateState.updated) {
+        bd.remove();
+        return;
+    }
+    const cfg = getSettings();
+    bd.className = cfg.theme === 'light' ? 'st-gmdp-theme-light' : 'st-gmdp-theme-dark';
+    const ver = escapeHtml(updateState.remoteVersion || '');
+    const curVer = escapeHtml(APP_VERSION);
+    const errHtml = updateState.error
+        ? `<div class="st-gmdp-update-modal-err">${escapeHtml(updateState.error)}</div>`
+        : '';
+
+    if (updateState.updated) {
+        bd.innerHTML = `
+            <div class="st-gmdp-update-modal" role="dialog" aria-modal="true" aria-labelledby="st-gmdp-upd-title">
+                <div class="st-gmdp-update-modal-head">
+                    <div class="st-gmdp-update-modal-icon is-done"><i class="fa-solid fa-circle-check"></i></div>
+                    <div>
+                        <div class="st-gmdp-update-modal-title" id="st-gmdp-upd-title">已更新到 v${ver}</div>
+                        <div class="st-gmdp-update-modal-ver">原版本 v${curVer}${updateState.shortCommitHash ? ` · 提交 ${escapeHtml(updateState.shortCommitHash)}` : ''}</div>
+                    </div>
+                </div>
+                <div class="st-gmdp-update-modal-body">新版代码已经下载完成。<strong>是否立即刷新页面</strong>让新版本生效？（不会自动强刷，避免打断当前对话。）</div>
+                <div class="st-gmdp-update-modal-actions">
+                    <button type="button" class="st-gmdp-btn" data-upd-action="later">稍后手动刷新</button>
+                    <button type="button" class="st-gmdp-btn st-gmdp-btn-primary" data-upd-action="reload"><i class="fa-solid fa-rotate-right"></i> 立即刷新页面</button>
+                </div>
+            </div>
+        `;
+    } else if (updateState.updating) {
+        bd.innerHTML = `
+            <div class="st-gmdp-update-modal" role="dialog" aria-modal="true" aria-labelledby="st-gmdp-upd-title">
+                <div class="st-gmdp-update-modal-head">
+                    <div class="st-gmdp-update-modal-icon"><i class="fa-solid fa-spinner fa-spin"></i></div>
+                    <div>
+                        <div class="st-gmdp-update-modal-title" id="st-gmdp-upd-title">正在更新到 v${ver}…</div>
+                        <div class="st-gmdp-update-modal-ver">v${curVer} → v${ver}</div>
+                    </div>
+                </div>
+                <div class="st-gmdp-update-modal-body">正在通过酒馆官方接口拉取最新版本，请稍等几秒…</div>
+            </div>
+        `;
+    } else {
+        bd.innerHTML = `
+            <div class="st-gmdp-update-modal" role="dialog" aria-modal="true" aria-labelledby="st-gmdp-upd-title">
+                <div class="st-gmdp-update-modal-head">
+                    <div class="st-gmdp-update-modal-icon"><i class="fa-solid fa-cloud-arrow-down"></i></div>
+                    <div>
+                        <div class="st-gmdp-update-modal-title" id="st-gmdp-upd-title">发现追更总编新版本 v${ver}</div>
+                        <div class="st-gmdp-update-modal-ver">当前版本 v${curVer} → 最新版本 v${ver}</div>
+                    </div>
+                </div>
+                <div class="st-gmdp-update-modal-body">要不要现在一键更新？更新过程会调用酒馆官方接口，完成后会再次询问是否刷新页面，<strong>绝不会强刷打断你的聊天</strong>。</div>
+                ${errHtml}
+                <div class="st-gmdp-update-modal-actions">
+                    <button type="button" class="st-gmdp-btn" data-upd-action="skip">跳过此版本</button>
+                    <button type="button" class="st-gmdp-btn" data-upd-action="later">稍后提醒</button>
+                    <button type="button" class="st-gmdp-btn st-gmdp-btn-primary" data-upd-action="update"><i class="fa-solid fa-cloud-arrow-down"></i> ${updateState.error ? '重试更新' : '立即更新'}</button>
+                </div>
+            </div>
+        `;
+    }
+
+    bd.querySelector('[data-upd-action="update"]')?.addEventListener('click', () => { void handleOneClickUpdate(); });
+    bd.querySelector('[data-upd-action="reload"]')?.addEventListener('click', () => {
+        if (typeof window !== 'undefined' && window.location) window.location.reload();
+    });
+    bd.querySelector('[data-upd-action="later"]')?.addEventListener('click', () => {
+        updateState.promptDismissedVersion = updateState.remoteVersion;
+        closeUpdatePromptModal();
+    });
+    bd.querySelector('[data-upd-action="skip"]')?.addEventListener('click', () => {
+        const s = getSettings();
+        s.ignoredUpdateVersion = updateState.remoteVersion;
+        saveSettings();
+        updateState.promptDismissedVersion = updateState.remoteVersion;
+        closeUpdatePromptModal();
+        showTopToast('ready', `已跳过 v${updateState.remoteVersion}`, '发布更高版本时会再次提醒', { autoHideMs: 3200 });
+    });
+}
+
+function showUpdatePromptModal({ force = false } = {}) {
+    if (!edition.updates || typeof document === 'undefined' || !document.body) return false;
+    if (!updateState.hasUpdate && !updateState.updated) return false;
+    const ver = String(updateState.remoteVersion || '').trim();
+    if (!ver) return false;
+    if (!force && !updateState.updated) {
+        const ignored = String(getSettings().ignoredUpdateVersion || '').trim();
+        if (ignored && ignored === ver) return false;
+        if (updateState.promptDismissedVersion === ver) return false;
+    }
+    let bd = document.getElementById('st-gmdp-update-modal-backdrop');
+    if (!bd) {
+        bd = document.createElement('div');
+        bd.id = 'st-gmdp-update-modal-backdrop';
+        bd.addEventListener('click', e => {
+            if (e.target === bd && !updateState.updating) {
+                updateState.promptDismissedVersion = updateState.remoteVersion;
+                closeUpdatePromptModal();
+            }
+        });
+        document.body.appendChild(bd);
+    }
+    renderUpdatePromptModal();
+    return true;
+}
+
 function renderUpdateBanner() {
+    const show = Boolean(updateState.hasUpdate || updateState.updated);
+    const orbDot = orbWrapEl?.querySelector('#st-gmdp-orb-update-dot') || document.getElementById('st-gmdp-orb-update-dot');
+    if (orbDot) {
+        orbDot.classList.toggle('is-hidden', !show);
+        orbDot.classList.toggle('is-done', updateState.updated);
+        orbDot.title = updateState.updated ? '已更新，点击刷新页面' : `发现新版本 v${updateState.remoteVersion}`;
+    }
+    renderUpdatePromptModal();
     if (!modalRootEl) return;
     const checkBtn = modalRootEl.querySelector('#st-gmdp-update-check-btn');
     if (checkBtn) {
@@ -2342,7 +2468,6 @@ function renderUpdateBanner() {
     }
     const banner = modalRootEl.querySelector('#st-gmdp-update-banner');
     const pill = modalRootEl.querySelector('#st-gmdp-update-pill');
-    const show = Boolean(updateState.hasUpdate || updateState.updated);
     if (pill) {
         pill.classList.toggle('is-hidden', !show);
         pill.textContent = updateState.updated ? '已更新 · 点刷新' : `新版本 v${updateState.remoteVersion}`;
@@ -2377,10 +2502,13 @@ function renderUpdateBanner() {
     }
 }
 
-async function maybeCheckForUpdate(force = false) {
+async function maybeCheckForUpdate(force = false, { promptOnUpdate = false, forcePrompt = false } = {}) {
     if (!edition.updates) return { ok: false, error: 'updates_disabled' };
     if (updateState.checking) return { ok: false, error: 'check_in_progress' };
-    if (updateState.updated) return { ok: true, updated: true, hasUpdate: false, remoteVersion: updateState.remoteVersion };
+    if (updateState.updated) {
+        if (promptOnUpdate) showUpdatePromptModal({ force: forcePrompt });
+        return { ok: true, updated: true, hasUpdate: false, remoteVersion: updateState.remoteVersion };
+    }
     updateState.checking = true;
     renderUpdateBanner();
     try {
@@ -2390,6 +2518,9 @@ async function maybeCheckForUpdate(force = false) {
             updateState.remoteVersion = res.remoteVersion;
             updateState.hasUpdate = Boolean(res.hasUpdate);
             updateState.error = '';
+            if (res.hasUpdate && promptOnUpdate) {
+                showUpdatePromptModal({ force: forcePrompt });
+            }
         } else {
             updateState.error = res?.error || '检查失败';
         }
@@ -2404,11 +2535,11 @@ async function maybeCheckForUpdate(force = false) {
 }
 
 async function handleManualUpdateCheck() {
-    const res = await maybeCheckForUpdate(true);
+    const res = await maybeCheckForUpdate(true, { promptOnUpdate: true, forcePrompt: true });
     if (res?.updated) {
         showTopToast('ready', `更新 v${res.remoteVersion} 已拉取`, '刷新页面后生效', { autoHideMs: 4500 });
     } else if (res?.ok && res.hasUpdate) {
-        showTopToast('ready', `发现新版本 v${res.remoteVersion}`, `当前 v${APP_VERSION} · 打开总览即可更新`, { autoHideMs: 6000 });
+        showTopToast('ready', `发现新版本 v${res.remoteVersion}`, `当前 v${APP_VERSION} · 可在弹窗内一键更新`, { autoHideMs: 6000 });
     } else if (res?.ok) {
         showTopToast('ready', '已是最新版本', `当前版本 v${APP_VERSION}`, { autoHideMs: 3500 });
     } else {
@@ -2454,7 +2585,7 @@ function openModal(tab = 'overview') {
     modalRootEl.classList.remove('is-hidden');
     setActiveTab(tab);
     renderUpdateBanner();
-    void maybeCheckForUpdate(true);
+    void maybeCheckForUpdate(true, { promptOnUpdate: true });
 }
 
 function closeModal() {
@@ -4450,6 +4581,7 @@ function mountFloatingOrb() {
         <button type="button" id="st-gmdp-orb" aria-label="打开追更总编">
             <i class="fa-solid fa-feather-pointed"></i>
             <span class="st-gmdp-orb-score">—</span>
+            <span class="st-gmdp-orb-update-dot is-hidden" id="st-gmdp-orb-update-dot"></span>
         </button>
     `;
     if (cfg.orbPos && Number.isFinite(cfg.orbPos.left) && Number.isFinite(cfg.orbPos.top)) {
@@ -4745,8 +4877,14 @@ function initExtension() {
 
     document.addEventListener('keydown', e => {
         if (e.key !== 'Escape') return;
+        const updDialog = document.getElementById('st-gmdp-update-modal-backdrop');
         const dialog = document.getElementById('st-gmdp-confirm-backdrop');
-        if (dialog) dialog.remove();
+        if (updDialog) {
+            if (!updateState.updating) {
+                updateState.promptDismissedVersion = updateState.remoteVersion;
+                updDialog.remove();
+            }
+        } else if (dialog) dialog.remove();
         else if (logWinOpen) toggleLogWindow(false);
         else if (modalOpen) closeModal();
     });
@@ -4763,6 +4901,12 @@ function initExtension() {
     mountExtensionsMenuItem();
     syncTimelineAndPrompt();
     void loadStRegexEngine().then(eng => { if (eng) syncTimelineAndPrompt(); });
+    if (edition.updates && typeof setTimeout === 'function') {
+        const updTimer = setTimeout(() => {
+            void maybeCheckForUpdate(false, { promptOnUpdate: true });
+        }, 3000);
+        updTimer?.unref?.();
+    }
 
     const api = {
         version: APP_VERSION,

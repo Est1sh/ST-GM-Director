@@ -1782,3 +1782,109 @@
 #st-gmdp-modal-backdrop .is-disabled { opacity: 0.48; }
 #st-gmdp-modal-backdrop .is-disabled select,
 #st-gmdp-modal-backdrop .is-disabled input { cursor: not-allowed; }
+
+/* Prominent update notification dot on floating orb & standalone popup dialog */
+.st-gmdp-orb-update-dot {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 999px;
+    background: #ef4444;
+    border: 2px solid var(--gmdp-bg, #16181f);
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.72);
+    animation: stGmdpUpdatePulse 1.8s ease-out infinite;
+    pointer-events: none;
+}
+.st-gmdp-orb-update-dot.is-done {
+    background: #22c55e;
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.65);
+}
+.st-gmdp-orb-update-dot.is-hidden { display: none; }
+@keyframes stGmdpUpdatePulse {
+    0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
+    70% { box-shadow: 0 0 0 8px rgba(239, 68, 68, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+}
+
+#st-gmdp-update-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 99200;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(8, 10, 14, 0.58);
+    backdrop-filter: blur(5px);
+}
+.st-gmdp-update-modal {
+    width: min(440px, calc(100vw - 32px));
+    border-radius: 16px;
+    padding: 20px 22px;
+    background: var(--gmdp-surface, #1d2029);
+    color: var(--gmdp-ink, #f4efe6);
+    border: 1px solid rgba(212, 175, 111, 0.55);
+    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    font-family: inherit;
+}
+.st-gmdp-update-modal-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.st-gmdp-update-modal-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--gmdp-accent-soft, rgba(212, 175, 111, 0.16));
+    color: var(--gmdp-accent, #d4af6f);
+    font-size: 16px;
+    flex: 0 0 38px;
+}
+.st-gmdp-update-modal-icon.is-done {
+    background: rgba(34, 197, 94, 0.16);
+    color: #22c55e;
+}
+.st-gmdp-update-modal-title {
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1.3;
+}
+.st-gmdp-update-modal-ver {
+    font-size: 12px;
+    color: var(--gmdp-ink-dim, #a9a296);
+    margin-top: 2px;
+}
+.st-gmdp-update-modal-body {
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--gmdp-ink-2, #d8d1c5);
+}
+.st-gmdp-update-modal-err {
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--gmdp-err, #f87171);
+    background: rgba(239, 68, 68, 0.1);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+}
+.st-gmdp-update-modal-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-top: 4px;
+}
+.st-gmdp-update-modal-actions .st-gmdp-btn-primary {
+    flex: 1 1 auto;
+    justify-content: center;
+}

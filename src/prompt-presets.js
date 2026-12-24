@@ -17,7 +17,7 @@
 
 import { DEFAULT_READER_NOTE_WRAPPER, DEFAULT_EDITOR_NOTE_WRAPPER, READER_NOTE_SCOPE_RULE } from './reader-notes.js';
 
-export const PRESET_SCHEMA_VERSION = 8;
+export const PRESET_SCHEMA_VERSION = 9;
 
 export const SHARED_SERIAL_NOVEL_CONTRACT = [
     '【连载小说总编共享契约 · One-Home】',
