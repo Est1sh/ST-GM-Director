@@ -56,6 +56,9 @@ export function buildResponseFormatInstruction(stage, value = 'xml') {
             stage === 'A'
                 ? '保留 <director_audit> 内的五项审计和 <gm_director> 内 [1.] 至 [6.] 六栏正文。'
                 : '保留 <chapter_blueprint> 内的五栏细纲正文。',
+            stage === 'A'
+                ? '单值标签只填纯值、不要夹带括号说明，格式骨架示例：\n<rebuild_verdict>KEEP_EVOLVE</rebuild_verdict>\n<appeal_score>7</appeal_score>\n<dropoff_risk>中</dropoff_risk>\n<director_audit>\n1. ...\n2. ...\n3. ...\n4. ...\n5. ...\n</director_audit>\n<gm_director>\n[1. ...] ...\n[2. ...] ... [1/5]\n[3. ...] ...\n[4. ...] ...\n[5. ...] ...\n[6. ...] ...\n</gm_director>'
+                : '格式骨架示例：\n<chapter_blueprint>\n[拍子与潮汐]\n...\n[一核多幕实体分镜]\n...\n[短线现钞与长线暗扣]\n...\n[高上限火花与反雷区]\n...\n[章末落点]\n...\n</chapter_blueprint>',
         ].join('\n');
     }
     const common = [
@@ -84,15 +87,47 @@ export function buildResponseFormatInstruction(stage, value = 'xml') {
     return common.join('\n');
 }
 
+function compactTagName(name) {
+    return String(name ?? '').replace(/[_-]+/g, '').toLowerCase();
+}
+
+export function parseScoreInt(raw) {
+    if (typeof raw === 'number') {
+        return Number.isInteger(raw) && raw >= 1 && raw <= 10 ? raw : null;
+    }
+    const text = String(raw ?? '').trim();
+    if (!text) return null;
+    if (/^\d+(?:\.0+)?$/.test(text)) {
+        const n = Number(text);
+        return Number.isInteger(n) && n >= 1 && n <= 10 ? n : null;
+    }
+    const slashMatch = /(?:^|[^\d])(10|[1-9])\s*(?:\/\s*10|分)/.exec(text);
+    if (slashMatch) return Number(slashMatch[1]);
+    const leadMatch = /^(?:评分|分数|得分|看点分)?\s*[:：]?\s*(10|[1-9])(?=$|[^\d.])/.exec(text);
+    if (leadMatch) return Number(leadMatch[1]);
+    return null;
+}
+
+export function parseRiskLevel(raw) {
+    const text = String(raw ?? '').trim();
+    if (!text) return '';
+    const lower = text.toLowerCase();
+    const cnMatch = /[低中高]/.exec(text);
+    if (cnMatch) return cnMatch[0];
+    if (/\blow\b/.test(lower)) return '低';
+    if (/\bmedium\b|\bmoderate\b|\bmid\b/.test(lower)) return '中';
+    if (/\bhigh\b/.test(lower)) return '高';
+    return '';
+}
+
 function normalizeXmlLikeText(raw, tagNames) {
     let text = String(raw ?? '').replace(/^\uFEFF/, '')
         .replace(/[＜〈]/g, '<')
         .replace(/[＞〉]/g, '>');
-    for (const name of tagNames) {
-        const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const encoded = new RegExp(`&lt;\\s*(\\/?)\\s*(${escapedName})(?=\\s|\\/|&gt;)[^&]*?&gt;`, 'gi');
-        text = text.replace(encoded, (_, slash, actual) => `<${slash}${actual}>`);
-    }
+    const compactSet = new Set(tagNames.map(compactTagName));
+    text = text.replace(/&lt;\s*(\/?)\s*([a-z][a-z0-9:_-]*)(?=\s|\/|&gt;)[^&]*?&gt;/gi, (full, slash, actual) => {
+        return compactSet.has(compactTagName(actual)) ? `<${slash}${actual}>` : full;
+    });
     return text;
 }
 
@@ -104,6 +139,7 @@ function scanTagTokens(text) {
         const rawTail = match[3] || '';
         tokens.push({
             name: match[2].toLowerCase(),
+            compact: compactTagName(match[2]),
             closing: Boolean(match[1]),
             selfClosing: !match[1] && /\/\s*$/.test(rawTail),
             start: match.index,
@@ -115,9 +151,10 @@ function scanTagTokens(text) {
 
 export function extractTolerantXmlTag(raw, tagName, boundaryNames = []) {
     const name = String(tagName || '').toLowerCase();
-    if (!name) return { found: false, closed: false, content: '' };
+    const targetCompact = compactTagName(name);
+    if (!targetCompact) return { found: false, closed: false, content: '' };
     const names = [...new Set([name, ...boundaryNames.map(value => String(value).toLowerCase())])];
-    const boundarySet = new Set(names.filter(candidate => candidate !== name));
+    const boundarySet = new Set(names.map(compactTagName).filter(candidate => candidate !== targetCompact));
     const text = normalizeXmlLikeText(raw, names);
     const tokens = scanTagTokens(text);
     const segments = [];
@@ -125,8 +162,8 @@ export function extractTolerantXmlTag(raw, tagName, boundaryNames = []) {
     let sawBoundarySinceOpen = false;
     let firstBoundaryAfterOpen = null;
     for (const token of tokens) {
-        if (token.name !== name) {
-            if (activeOpen && boundarySet.has(token.name)) {
+        if (token.compact !== targetCompact) {
+            if (activeOpen && boundarySet.has(token.compact)) {
                 sawBoundarySinceOpen = true;
                 if (!firstBoundaryAfterOpen) firstBoundaryAfterOpen = token;
             }
@@ -199,8 +236,45 @@ function findJsonObjectText(raw) {
     throw new Error('JSON 对象没有完整闭合');
 }
 
+function stripJsonCommentsOutsideStrings(input) {
+    const text = String(input ?? '');
+    let out = '';
+    let quote = '';
+    let escaped = false;
+    for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        const next = text[i + 1];
+        if (quote) {
+            out += c;
+            if (escaped) escaped = false;
+            else if (c === '\\') escaped = true;
+            else if (c === quote) quote = '';
+            continue;
+        }
+        if (c === '"' || c === "'") {
+            quote = c;
+            out += c;
+            continue;
+        }
+        if (c === '/' && next === '/') {
+            i += 2;
+            while (i < text.length && text[i] !== '\n' && text[i] !== '\r') i++;
+            i--;
+            continue;
+        }
+        if (c === '/' && next === '*') {
+            i += 2;
+            while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+            i++;
+            continue;
+        }
+        out += c;
+    }
+    return out;
+}
+
 function repairJsonLikeText(input) {
-    let text = String(input ?? '').replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
+    let text = stripJsonCommentsOutsideStrings(input).replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
     let singleQuoted = '';
     let inSingle = false;
     let inDouble = false;
@@ -340,26 +414,15 @@ export function parseDirectorJson(raw) {
     const keys = ['rebuild_verdict', 'appeal_score', 'dropoff_risk', 'director_audit', 'gm_director'];
     const value = normalizeJsonFieldNames(parsed, keys);
     const missing = keys.filter(key => !Object.hasOwn(value, key));
-    const extra = Object.keys(value).filter(key => !keys.includes(key));
     if (missing.length) throw new Error(`缺少 JSON 字段：${missing.join('、')}`);
-    if (extra.length) throw new Error(`包含未定义 JSON 字段：${extra.join('、')}`);
-    const score = typeof value.appeal_score === 'string' && /^\s*\d+(?:\.0+)?\s*$/.test(value.appeal_score)
-        ? Number(value.appeal_score)
-        : value.appeal_score;
-    if (!Number.isInteger(score)) throw new Error('appeal_score 必须是整数');
-    if (score < 1 || score > 10) throw new Error('appeal_score 必须在 1 到 10 之间');
+    const score = parseScoreInt(value.appeal_score);
+    if (!Number.isInteger(score)) throw new Error('appeal_score 必须是 1 到 10 的整数');
     const verdictToken = String(value.rebuild_verdict ?? '').trim().toUpperCase().replace(/[\s-]+/g, '_');
-    const verdict = ['KEEP_EVOLVE', 'PARTIAL_REWORK', 'FULL_REBUILD'].find(item => item === verdictToken);
+    const verdict = ['KEEP_EVOLVE', 'PARTIAL_REWORK', 'FULL_REBUILD'].find(item => verdictToken.includes(item));
     if (!verdict) {
         throw new Error('rebuild_verdict 不是支持的裁决值');
     }
-    const riskToken = String(value.dropoff_risk ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
-    const riskMap = new Map([
-        ['低', '低'], ['低风险', '低'], ['low', '低'], ['low_risk', '低'],
-        ['中', '中'], ['中风险', '中'], ['medium', '中'], ['medium_risk', '中'],
-        ['高', '高'], ['高风险', '高'], ['high', '高'], ['high_risk', '高'],
-    ]);
-    const risk = riskMap.get(riskToken);
+    const risk = parseRiskLevel(value.dropoff_risk);
     if (!risk) throw new Error('dropoff_risk 必须是低、中或高');
     value.appeal_score = score;
     value.rebuild_verdict = verdict;
@@ -380,7 +443,6 @@ export function parseArchitectJson(raw) {
     }
     const value = normalizeJsonFieldNames(parsed, ['chapter_blueprint']);
     if (typeof value.chapter_blueprint === 'string') {
-        if (Object.keys(value).length !== 1) throw new Error('JSON 对象只能包含 chapter_blueprint 字段');
         const innerTag = extractTolerantXmlTag(value.chapter_blueprint, 'chapter_blueprint');
         return innerTag.found ? innerTag.content : value.chapter_blueprint;
     }
@@ -390,6 +452,5 @@ export function parseArchitectJson(raw) {
     if (typeof value.chapter_blueprint !== 'string') {
         throw new Error('JSON 对象必须包含字符串字段 chapter_blueprint');
     }
-    if (Object.keys(value).length !== 1) throw new Error('JSON 对象只能包含 chapter_blueprint 字段');
     return value.chapter_blueprint;
 }

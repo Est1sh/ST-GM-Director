@@ -110,7 +110,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.5.9');
+    assert.equal(manifest.version, '1.5.10');
     assert.equal(APP_VERSION, manifest.version);
     assert.equal(fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim(), manifest.version);
     assert.equal(manifest.auto_update, true);
@@ -463,9 +463,10 @@ test('stage A parser: strict validation, escalation guard, and lenient fallback'
     };
     assert.deepEqual(parseDirectorJson(JSON.stringify(validJson)), validJson);
     assert.throws(() => parseDirectorJson(JSON.stringify({ ...validJson, appeal_score: 11 })), /1 到 10/);
-    assert.throws(() => parseDirectorJson(JSON.stringify({ ...validJson, extra: true })), /未定义 JSON 字段/);
+    assert.equal(parseDirectorJson(JSON.stringify({ ...validJson, extra: true })).appeal_score, 8);
+    assert.throws(() => parseDirectorJson(JSON.stringify({ ...validJson, gm_director: undefined })), /缺少 JSON 字段|必须是字符串/);
     assert.equal(parseArchitectJson('{"chapter_blueprint":"[拍子与潮汐] 结构"}'), '[拍子与潮汐] 结构');
-    assert.throws(() => parseArchitectJson('{"chapter_blueprint":"x","extra":true}'), /只能包含/);
+    assert.equal(parseArchitectJson('{"chapter_blueprint":"x","extra":true}'), 'x');
     const looseJson = `模型回复如下：\n\`\`\`json\n{rebuild_verdict:'KEEP_EVOLVE', appeal_score:8, dropoff_risk:'低', director_audit:'${validJson.director_audit}', gm_director:'${validJson.gm_director}',}\n\`\`\``;
     assert.equal(parseAndValidateDirectorResponse(looseJson, { responseFormat: 'json' }).appealScore, 8);
     const aliasedJson = parseDirectorJson(JSON.stringify({
@@ -1471,6 +1472,76 @@ await (async () => {
     passed++;
     console.log(`PASS ${testName}`);
 })();
+
+// 9z. v1.5.10 high-compatibility parser (tag aliases, heading/clock variants, kv fallback, JSON comments) without hiding real errors
+test('v1.5.10 parser compatibility & honest failure guards', () => {
+    const compatStageA = `
+rebuild_verdict: KEEP_EVOLVE
+<appeal-score>8/10（追更体感很稳）</appeal-score>
+<dropoffRisk>中（偏低）</dropoffRisk>
+<director-audit>
+一、核心看点扎实，对白节奏干净。
+二、四维无重复，状态差已实质推进。
+三、冷暖潮汐自然，场面层次清楚。
+四、人物立体度在线，未降智未抢主权。
+五、上轮问题已收口，维持演进方向。
+</director-audit>
+<gm-director>
+### 1. 后台深锁·卷级主支线
+旧账房印章残缺与盐税走私暗线互为因果，幕后主使正借封仓排查销毁账册，主支线与长中短三层钩子已闭环。
+### 2. 外部独立舞台
+城防副官按自身时间表查验仓库（进度 2/5），老掌柜另起账本暗中转移契据，双方均不围着用户空转。
+### 3. 伏笔动态轨
+已毙第 1 反应俗套 → 本世界原生切口：借验货封条破损而非套路伏击展开试探，若用户另开路线即作废。
+### 4. 追更雷达
+当前评分 8/10，风险中，铺垫与轻兑现并重，留足日常呼吸。
+### 5. 人物弧光
+老掌柜贪财却守底线，副官礼貌但焦躁，后续各有真实代价交换。
+### 6. 四维冷却
+门卫盘问已冷却，旧债纠纷暂时水下封存，下轮禁原样复演。
+</gm-director>`;
+    const parsedA = parseAndValidateDirectorResponse(compatStageA);
+    assert.equal(parsedA.verdict, VERDICTS.KEEP_EVOLVE);
+    assert.equal(parsedA.appealScore, 8);
+    assert.equal(parsedA.dropoffRisk, '中');
+    assert.ok(parsedA.warnings.some(w => w.includes('键: 值')));
+    assert.equal(inspectDirectorHealth({
+        directorText: parsedA.directorText,
+        auditText: parsedA.auditText,
+        appealScore: parsedA.appealScore,
+        dropoffRisk: parsedA.dropoffRisk,
+    }).overallOk, true);
+
+    const jsonWithCommentsAndExtra = `{
+        // benign comment
+        "thought": "internal scratchpad",
+        "rebuild_verdict": "KEEP_EVOLVE",
+        "appeal_score": "8分",
+        "dropoff_risk": "低风险",
+        "director_audit": "1. a\\n2. b\\n3. c\\n4. d\\n5. e",
+        "gm_director": ${JSON.stringify(parsedA.directorText)}
+    }`;
+    const parsedJsonA = parseAndValidateDirectorResponse(jsonWithCommentsAndExtra, { responseFormat: 'json' });
+    assert.equal(parsedJsonA.appealScore, 8);
+    assert.equal(parsedJsonA.dropoffRisk, '低');
+
+    const taglessBp = `【拍子与潮汐】
+- 主相：铺垫 / 副相：轻兑现，冷暖平衡。
+### 一核多幕实体分镜
+- 幕1（码头茶摊）：承接用户输入核验货号，伙计只知表层风声不充当背景解说员，天平微倾。
+**短线现钞与长线暗扣**
+- 拿到货箱真实出库日期，轻扯旧印章残痕（0 剧透）。
+【高上限火花与反雷区】
+- 已毙第 1 反应俗套 → 改用盐税封条破损切入。
+### 章末落点
+- 远方钟声响起，封仓告示贴上木柱，留干净余韵。`;
+    const parsedBp = parseArchitectResponse(taglessBp);
+    assert.equal(parsedBp.sectionsPresent, 5);
+    assert.ok(parsedBp.warnings.some(w => w.includes('外层标签')));
+
+    // Honest failure guard: gibberish without tags/sections must still throw
+    assert.throws(() => parseArchitectResponse('这是一段没有标签也没有五栏结构的普通废话，长度勉强凑够八十个字但根本不是合法的单章细纲骨架内容因此必须诚实报错不能假装成功。'.repeat(2)));
+});
 
 for (const suite of ['api-regression.mjs', 'architect-regression.mjs']) {
     execFileSync(process.execPath, [path.join(ROOT, 'tests', suite)], { stdio: 'inherit' });

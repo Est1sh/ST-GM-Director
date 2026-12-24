@@ -12,11 +12,11 @@ const ARCHITECT_OFFSCREEN_RE = /(?:玩家|屏幕外操纵者|回合指令|游戏
 const ARCHITECT_PROTAG_ALLOWED_RE = /去主角化|无主角光环|主角光环|主角中心|打破主角|反主角|并非[^。\n]{0,12}主角|不是[^。\n]{0,10}主角/g;
 
 export const ARCHITECT_SECTION_MARKERS = Object.freeze([
-    { key: 'tide', label: '拍子与潮汐', re: /\[拍子与潮汐\]/ },
-    { key: 'beats', label: '一核多幕实体分镜', re: /\[一核多幕实体分镜\]/ },
-    { key: 'payoff', label: '短线现钞与长线暗扣', re: /\[短线现钞与长线暗扣\]/ },
-    { key: 'sparks', label: '高上限火花与反雷区', re: /\[高上限火花与反雷区\]/ },
-    { key: 'ending', label: '章末落点', re: /\[章末落点\]/ },
+    { key: 'tide', label: '拍子与潮汐', re: /(?:[\[\u3010]\s*拍子与潮汐\s*[\]\u3011]|(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?(?:\d+[.．、]\s*)?拍子与潮汐(?:\*{1,2})?(?:\s*[:：]|(?=\s|$)))/ },
+    { key: 'beats', label: '一核多幕实体分镜', re: /(?:[\[\u3010]\s*一核多幕实体分镜\s*[\]\u3011]|(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?(?:\d+[.．、]\s*)?一核多幕实体分镜(?:\*{1,2})?(?:\s*[:：]|(?=\s|$)))/ },
+    { key: 'payoff', label: '短线现钞与长线暗扣', re: /(?:[\[\u3010]\s*短线现钞与长线暗扣\s*[\]\u3011]|(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?(?:\d+[.．、]\s*)?短线现钞与长线暗扣(?:\*{1,2})?(?:\s*[:：]|(?=\s|$)))/ },
+    { key: 'sparks', label: '高上限火花与反雷区', re: /(?:[\[\u3010]\s*高上限火花与反雷区\s*[\]\u3011]|(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?(?:\d+[.．、]\s*)?高上限火花与反雷区(?:\*{1,2})?(?:\s*[:：]|(?=\s|$)))/ },
+    { key: 'ending', label: '章末落点', re: /(?:[\[\u3010]\s*章末落点\s*[\]\u3011]|(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?(?:\d+[.．、]\s*)?章末落点(?:\*{1,2})?(?:\s*[:：]|(?=\s|$)))/ },
 ]);
 
 export function resolveEffectiveBlueprintRange(targetWordRange = null, settings = {}) {
@@ -294,12 +294,22 @@ export function parseArchitectResponse(rawContent, { reasoningText = '', rules =
         ? extractTolerantXmlTag(unwrapped, 'chapter_blueprint')
         : null;
     if (normalizeResponseFormat(responseFormat) === 'xml' && !xmlBlueprint?.found && !rules.lenient) {
-        const err = new Error('未找到 <chapter_blueprint> 标签内容');
-        err.isValidationError = true;
-        err.issues = ['未找到 <chapter_blueprint> 标签内容'];
-        throw err;
+        const matchedStarts = ARCHITECT_SECTION_MARKERS
+            .map(sec => sec.re.exec(unwrapped))
+            .filter(Boolean)
+            .map(m => m.index);
+        if (matchedStarts.length >= 4 && unwrapped.length >= 80) {
+            blueprintText = unwrapped.slice(Math.min(...matchedStarts)).trim();
+            warnings.push('未检测到 <chapter_blueprint> 外层标签，已按五栏骨架自动兜底提取');
+        } else {
+            const err = new Error('未找到 <chapter_blueprint> 标签内容');
+            err.isValidationError = true;
+            err.issues = ['未找到 <chapter_blueprint> 标签内容'];
+            throw err;
+        }
+    } else if (normalizeResponseFormat(responseFormat) === 'xml') {
+        blueprintText = String(xmlBlueprint?.content || (rules.lenient ? unwrapped : '')).trim();
     }
-    if (normalizeResponseFormat(responseFormat) === 'xml') blueprintText = String(xmlBlueprint?.content || (rules.lenient ? unwrapped : '')).trim();
     const check = validateArchitectBlueprint(blueprintText, rules);
     if (!check.ok) {
         const err = new Error(`单章细纲未通过校验：${check.issues.join('；')}`);

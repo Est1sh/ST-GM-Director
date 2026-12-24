@@ -5,7 +5,7 @@
 
 import { VERDICTS } from './state-store.js';
 import { assemblePresetSystemPrompt, getActivePromptPreset } from './prompt-presets.js';
-import { buildResponseFormatInstruction, extractTolerantXmlTag, normalizeResponseFormat, parseDirectorJson, scrubXmlForJsonPrompt } from './response-format.js';
+import { buildResponseFormatInstruction, extractTolerantXmlTag, normalizeResponseFormat, parseDirectorJson, parseRiskLevel, parseScoreInt, scrubXmlForJsonPrompt } from './response-format.js';
 
 export const DIRECTOR_SECTION_DEFS = Object.freeze([
     { num: 1, label: '后台深锁·卷级主支线与三层钩子', minChars: 100 },
@@ -215,12 +215,36 @@ export function appendValidationRetryFeedback(messages, issues = [], attempt = 1
     return cloned;
 }
 
+const CN_SECTION_NUM_MAP = Object.freeze({ '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6 });
+const DIRECTOR_CLOCK_RE = /(?:[\[\u3010(（]\s*\d+\s*\/\s*\d+\s*[\]\u3011)）]|(?:时钟|进度|倒计时)\s*[:：]?\s*\d+\s*\/\s*\d+)/;
+
+function extractKeyValueFallback(raw, tag) {
+    const text = String(raw ?? '');
+    if (tag === 'rebuild_verdict') {
+        const m = /(?:^|\n)\s*(?:[-*]\s*)?(?:\*{1,2})?(?:rebuild[_-]?verdict|重构裁决|裁决)(?:\*{1,2})?\s*[:：]\s*(KEEP_EVOLVE|PARTIAL_REWORK|FULL_REBUILD)/i.exec(text);
+        return m ? m[1].toUpperCase() : '';
+    }
+    if (tag === 'appeal_score') {
+        const m = /(?:^|\n)\s*(?:[-*]\s*)?(?:\*{1,2})?(?:appeal[_-]?score|追更评分|追更看点分|看点分|评分)(?:\*{1,2})?\s*[:：]\s*([^\n]{1,24})/i.exec(text);
+        return m ? m[1].trim() : '';
+    }
+    if (tag === 'dropoff_risk') {
+        const m = /(?:^|\n)\s*(?:[-*]\s*)?(?:\*{1,2})?(?:dropoff[_-]?risk|弃坑风险|风险等级)(?:\*{1,2})?\s*[:：]\s*([^\n]{1,24})/i.exec(text);
+        return m ? m[1].trim() : '';
+    }
+    return '';
+}
+
 function measureDirectorSectionChars(dir) {
-    const headerRe = /(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?(?:[-*]\s+)?[\[\u3010]\s*([1-6])\s*[.．、:：][^\r\n\]\u3011]*[\]\u3011](?:\*{1,2})?/g;
+    const headerRe = /(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?(?:[-*]\s+)?(?:[\[\u3010]\s*([1-6一二三四五六])\s*(?:[.．、:：\s][^\r\n\]\u3011]*)?[\]\u3011]|([1-6一二三四五六])\s*[.．、:：]\s*[^\r\n]{1,40})(?:\*{1,2})?/g;
     const markers = [];
     let m;
     while ((m = headerRe.exec(dir)) !== null) {
-        markers.push({ num: Number(m[1]), start: m.index, bodyStart: m.index + m[0].length });
+        const token = m[1] || m[2];
+        const num = CN_SECTION_NUM_MAP[token] || Number(token);
+        if (num >= 1 && num <= 6) {
+            markers.push({ num, start: m.index, bodyStart: m.index + m[0].length });
+        }
     }
     const map = new Map();
     for (let i = 0; i < markers.length; i++) {
@@ -296,8 +320,14 @@ export function parseAndValidateDirectorResponse(rawText, {
     } else for (const tag of requiredTags) {
         const extractedTag = extractTolerantXmlTag(raw, tag, requiredTags);
         if (!extractedTag.found) {
-            if (!lenient) issues.push(`未找到 <${tag}> 标签内容`);
-            extracted[tag] = '';
+            const kvRescued = extractKeyValueFallback(raw, tag);
+            if (kvRescued) {
+                extracted[tag] = kvRescued;
+                fallbackWarnings.push(`未找到 <${tag}> 标签，已从「键: 值」行自动兜底提取`);
+            } else {
+                if (!lenient) issues.push(`未找到 <${tag}> 标签内容`);
+                extracted[tag] = '';
+            }
         } else {
             extracted[tag] = extractedTag.content;
         }
@@ -306,9 +336,8 @@ export function parseAndValidateDirectorResponse(rawText, {
     if (lenient) {
         const directorText = extracted.gm_director || raw;
         const auditText = extracted.director_audit || '';
-        const parsedScore = Number.parseInt(extracted.appeal_score, 10);
-        const appealScore = Number.isFinite(parsedScore) ? Math.min(10, Math.max(1, parsedScore)) : null;
-        const cleanRisk = extracted.dropoff_risk.replace(/[^\u4e00-\u9fff]/g, '');
+        const appealScore = parseScoreInt(extracted.appeal_score);
+        const cleanRisk = parseRiskLevel(extracted.dropoff_risk);
         const dropoffRisk = ['低', '中', '高'].includes(cleanRisk)
             ? cleanRisk
             : (appealScore !== null && appealScore <= 4 ? '高' : '');
@@ -320,7 +349,7 @@ export function parseAndValidateDirectorResponse(rawText, {
             verdict,
             appealScore,
             dropoffRisk,
-            warnings: extracted.gm_director ? [] : ['宽松模式：未检测到 <gm_director>，已按全文保存'],
+            warnings: extracted.gm_director ? fallbackWarnings : [...fallbackWarnings, '宽松模式：未检测到 <gm_director>，已按全文保存'],
         };
     }
 
@@ -343,15 +372,16 @@ export function parseAndValidateDirectorResponse(rawText, {
         if (hollowMatches >= 1) {
             issues.push(`检出空壳占位词（${hollowMatches} 处）`);
         }
-        if (!/[\[\u3010]\s*\d+\s*\/\s*\d+\s*[\]\u3011]/.test(directorText)) {
+        if (!DIRECTOR_CLOCK_RE.test(directorText)) {
             issues.push('<gm_director> 缺少外部势力 [X/Y] 离散推进时钟');
         }
     }
 
     if (auditText) {
+        const cnAudit = ['', '一', '二', '三', '四', '五'];
         const missingAudit = [];
         for (const num of [1, 2, 3, 4, 5]) {
-            const re = new RegExp(`(?:^|\\n)\\s*(?:#{1,4}\\s*)?(?:[-*+]\\s+)?(?:\\*{1,2})?${num}\\s*[.．、）)]`);
+            const re = new RegExp(`(?:^|\\n)\\s*(?:#{1,4}\\s*)?(?:[-*+]\\s+)?(?:\\*{1,2})?(?:[\\[\\u3010(（]?${num}[\\]\\u3011)）]?|${cnAudit[num]})\\s*[.．、）)\\]\\u3011:：]`);
             if (!re.test(auditText)) missingAudit.push(`${num}.`);
         }
         if (missingAudit.length > 0) {
@@ -359,11 +389,11 @@ export function parseAndValidateDirectorResponse(rawText, {
         }
     }
 
-    const scoreNum = Number.parseInt(extracted.appeal_score, 10);
-    if (!extracted.appeal_score || !Number.isFinite(scoreNum) || scoreNum < 1 || scoreNum > 10) {
+    const scoreNum = parseScoreInt(extracted.appeal_score);
+    if (!extracted.appeal_score || !Number.isInteger(scoreNum) || scoreNum < 1 || scoreNum > 10) {
         issues.push(`<appeal_score> 须为 1~10 整数（实得 "${String(extracted.appeal_score || '').slice(0, 12)}"）`);
     }
-    const cleanRisk = String(extracted.dropoff_risk || '').replace(/[^\u4e00-\u9fff]/g, '');
+    const cleanRisk = parseRiskLevel(extracted.dropoff_risk);
     if (!extracted.dropoff_risk || !['低', '中', '高'].includes(cleanRisk)) {
         issues.push(`<dropoff_risk> 须为 低/中/高（实得 "${String(extracted.dropoff_risk || '').slice(0, 12)}"）`);
     }
@@ -435,19 +465,7 @@ export function inspectDirectorHealth(snapshot, rules = {}) {
     const checkOffscreen = Boolean(rules.blockOffscreenWords);
     const checkBareProtag = Boolean(rules.blockBareProtag);
 
-    const headerRe = /^\s*\[\s*([1-6])\s*[.．、][^\]]*\]/gm;
-    const markers = [];
-    let m;
-    while ((m = headerRe.exec(dir)) !== null) {
-        markers.push({ num: Number(m[1]), start: m.index, bodyStart: m.index + m[0].length });
-    }
-    const sectionMap = new Map();
-    for (let i = 0; i < markers.length; i++) {
-        const cur = markers[i];
-        const end = i + 1 < markers.length ? markers[i + 1].start : dir.length;
-        const body = dir.slice(cur.bodyStart, end).replace(/^[（(][^）)\n]{0,40}[）)]\s*/, '').trim();
-        sectionMap.set(cur.num, (sectionMap.get(cur.num) || 0) + body.length);
-    }
+    const sectionMap = measureDirectorSectionChars(dir);
 
     const directorSections = DIRECTOR_SECTION_DEFS.map(def => {
         const present = sectionMap.has(def.num);
@@ -456,13 +474,14 @@ export function inspectDirectorHealth(snapshot, rules = {}) {
     });
     const sectionsPresent = directorSections.filter(s => s.present).length;
 
+    const cnAudit = ['', '一', '二', '三', '四', '五'];
     let auditPresent = 0;
     for (const def of AUDIT_SECTION_DEFS) {
-        const re = new RegExp(`(?:^|\\n)\\s*${def.num}\\s*[.．、]`);
+        const re = new RegExp(`(?:^|\\n)\\s*(?:#{1,4}\\s*)?(?:[-*+]\\s+)?(?:\\*{1,2})?(?:[\\[\\u3010(（]?${def.num}[\\]\\u3011)）]?|${cnAudit[def.num]})\\s*[.．、）)\\]\\u3011:：]`);
         if (re.test(audit)) auditPresent++;
     }
 
-    const clockCount = (dir.match(/\[\s*\d+\s*\/\s*\d+\s*\]/g) || []).length;
+    const clockCount = (dir.match(new RegExp(DIRECTOR_CLOCK_RE.source, 'g')) || []).length;
     const hollowHits = (dir.match(/(?:真相|动机|底牌|阴谋)继续深锁|继续深锁待揭|动机未明待定|敬请期待/g) || []).length;
     const panelStatLeaks = checkPanelStats ? (dir.match(/\b(?:EXP|HP|MP|SP|Lv\.?\s*\d+)\b/gi) || []).length : 0;
     const offscreenLeaks = checkOffscreen ? (dir.match(/玩家|<input>|回合指令|游戏回合/g) || []).length : 0;
