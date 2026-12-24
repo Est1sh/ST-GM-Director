@@ -62,8 +62,8 @@ export function hasActiveCombat(chat = [], beforeFloorIndex = null, cfg = {}) {
         if (!raw.trim() || raw.trim() === '...') continue;
         const text = stripConfiguredBlocks(raw, {
             thinkingTags: cfg.thinkingTags,
-            skipBlockTags: cfg.skipBlockTags,
-            proseTag: cfg.proseTag,
+            skipBlockTags: '',
+            proseTag: '',
         }).text;
         if (endRe && endRe.test(text)) return false;
         return startRe.test(text);
