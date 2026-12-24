@@ -7,7 +7,24 @@
  */
 
 export const MAX_RUNTIME_LOG_ENTRIES = 60;
-export const MAX_LOG_RAW_PREVIEW_CHARS = 2400;
+export const MAX_LOG_RAW_PREVIEW_CHARS = 12000;
+
+export function clipLogRawPreview(raw, maxChars = MAX_LOG_RAW_PREVIEW_CHARS) {
+    const text = String(raw ?? '');
+    if (!text || text.length <= maxChars) return text;
+    const head = Math.min(4000, Math.floor(maxChars * 0.45));
+    const tail = Math.min(4000, Math.floor(maxChars * 0.45));
+    const omitted = Math.max(0, text.length - head - tail);
+    return `${text.slice(0, head)}\n\n... [已省略中间 ${omitted} 字，保留头 ${head} + 尾 ${tail} 字便于排查截断/缺闭合标签] ...\n\n${text.slice(text.length - tail)}`;
+}
+
+export function buildParseFailureHint(e = {}) {
+    const isParseOrTrunc = e.event === 'validation_failed'
+        || e.finishReason === 'length'
+        || /解析|格式|缺少|闭合|标签|JSON|XML/i.test(String(e.summary || ''));
+    if (!isParseOrTrunc) return '';
+    return '排查建议：① 检查当前模型是否过小或遵循长结构协议不稳定（弱模型/部分中转易漏标签）；② 若 finish=length 说明输出被截断，请调高 max_tokens 或降低推理预算；③ 可在「接口与高级」尝试切换输出格式（支持原生 JSON Mode 时选 json_object 最稳，否则优先 xml，尽量避免纯文本 json）。';
+}
 
 export function redactLogSecret(raw) {
     const s = String(raw ?? '');
@@ -65,7 +82,7 @@ export function createRuntimeLogStore({ maxEntries = MAX_RUNTIME_LOG_ENTRIES } =
             reasoningChars: Number.isFinite(Number(reasoningChars)) ? Math.floor(Number(reasoningChars)) : null,
             summary: redactLogSecret(summary).slice(0, 500),
             issues: Array.isArray(issues) ? issues.map(i => redactLogSecret(i).slice(0, 320)).filter(Boolean) : [],
-            rawPreview: rawPreview ? redactLogSecret(rawPreview).slice(0, MAX_LOG_RAW_PREVIEW_CHARS) : '',
+            rawPreview: rawPreview ? clipLogRawPreview(redactLogSecret(rawPreview), MAX_LOG_RAW_PREVIEW_CHARS) : '',
             transportTags: Array.isArray(transportTags) ? transportTags.map(t => String(t)).filter(Boolean) : [],
         };
         entries.unshift(entry);
@@ -108,6 +125,8 @@ export function createRuntimeLogStore({ maxEntries = MAX_RUNTIME_LOG_ENTRIES } =
             e.transportTags?.length ? `guards=${e.transportTags.join(',')}` : '',
         ].filter(Boolean).join(' ');
         const lines = [`${meta}\n  ${e.summary}`];
+        const hint = buildParseFailureHint(e);
+        if (hint) lines.push(`  ${hint}`);
         if (e.issues?.length) {
             lines.push(`  issues:\n${e.issues.map((it, idx) => `    ${idx + 1}. ${it}`).join('\n')}`);
         }

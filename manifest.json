@@ -1,7 +1,7 @@
 {
     "display_name": "追更总编 (ST-GM-Director)",
     "author": "Est1sh",
-    "version": "1.5.7",
+    "version": "1.5.8",
     "auto_update": true,
     "description": "追更总编 · SillyTavern 外置双阶扩展：拍细纲 · 盯评分 · 收便签——让酒馆聊天变成长篇追更（Stage A 宏观复盘评分、Stage B 发包前单章细纲、读者/编辑便签、可编辑预设、运行日志与可选传输兼容）。",
     "homePage": "https://github.com/Est1sh/ST-GM-Director",

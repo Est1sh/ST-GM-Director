@@ -558,7 +558,7 @@ export async function callDirectorWithRetry(config, messages, {
                 finishReason: result.finishReason || '',
                 rawChars: String(result.content ?? '').length,
                 reasoningChars: String(result.reasoning ?? '').length,
-                rawPreview: String(result.content ?? '').slice(0, 2400),
+                rawPreview: (() => { const t = String(result.content ?? ''); return t.length <= 12000 ? t : `${t.slice(0, 4000)}\n\n... [已省略中间 ${t.length - 8000} 字] ...\n\n${t.slice(-4000)}`; })(),
             };
             const parsed = typeof validateAndParse === 'function'
                 ? validateAndParse(result.content, result.reasoning, {

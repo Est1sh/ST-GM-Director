@@ -100,7 +100,7 @@ import {
     detectGuardPreset,
     describeGuardState,
 } from './src/transport-guards.js';
-import { createRuntimeLogStore } from './src/runtime-log.js';
+import { createRuntimeLogStore, buildParseFailureHint } from './src/runtime-log.js';
 import {
     executeChapterArchitectRun,
     shouldTriggerArchitectInSettingsReady,
@@ -1655,7 +1655,7 @@ function renderOverviewAndOrb() {
             ].filter(Boolean).join(' · ');
             const issueLines = (lf.issues || []).map((it, idx) => `${idx + 1}. ${it}`).join('\n');
             const previewBlock = lf.rawPreview
-                ? `\n\n--- 原始响应预览（最多 2400 字，仅供本地排查，请勿直接发群） ---\n${lf.rawPreview}`
+                ? `\n\n--- 原始响应预览（最多 12000 字（头尾保留），仅供本地排查，请勿直接发群） ---\n${lf.rawPreview}`
                 : '\n\n（本次无原始响应文本）';
             failPre.textContent = `${metaLine}\n\n校验/错误详情：\n${issueLines}${previewBlock}`;
             failDetails.style.display = 'block';
@@ -2518,13 +2518,17 @@ function renderLogWindow() {
         const issueHtml = e.issues?.length
             ? `<div class="st-gmdp-log-issues">${e.issues.map((it, i) => `${i + 1}. ${escapeHtml(it)}`).join('<br>')}</div>`
             : '';
+        const hintText = buildParseFailureHint(e);
+        const hintHtml = hintText
+            ? `<div class="st-gmdp-log-issues" style="margin-top:4px;opacity:0.9;">${escapeHtml(hintText)}</div>`
+            : '';
         const rawHtml = e.rawPreview
-            ? `<details class="st-gmdp-log-raw"><summary>查看原始返回片段（rawPreview，最多 2400 字，仅本地排查）</summary><pre>${escapeHtml(e.rawPreview)}</pre></details>`
+            ? `<details class="st-gmdp-log-raw"><summary>查看原始返回片段（rawPreview，头尾保留最多 12000 字，仅本地排查）</summary><pre>${escapeHtml(e.rawPreview)}</pre></details>`
             : '';
         return `<div class="st-gmdp-log-item is-${escapeHtml(e.level)}">
             <div class="st-gmdp-log-head"><span class="st-gmdp-log-lvl">${escapeHtml(e.level.toUpperCase())}</span><span class="st-gmdp-log-time">${metaParts}</span></div>
             <div class="st-gmdp-log-msg">${escapeHtml(e.summary)}</div>
-            ${tagHtml}${issueHtml}${rawHtml}
+            ${tagHtml}${hintHtml}${issueHtml}${rawHtml}
         </div>`;
     }).join('');
 }
