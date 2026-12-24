@@ -23,7 +23,7 @@ export function buildParseFailureHint(e = {}) {
         || e.finishReason === 'length'
         || /解析|格式|缺少|闭合|标签|JSON|XML/i.test(String(e.summary || ''));
     if (!isParseOrTrunc) return '';
-    return '排查建议：① 检查当前模型是否过小或遵循长结构协议不稳定（弱模型/部分中转易漏标签）；② 若 finish=length 说明输出被截断，请调高 max_tokens 或降低推理预算；③ 可在「接口与高级」尝试切换输出格式（支持原生 JSON Mode 时选 json_object 最稳，否则优先 xml，尽量避免纯文本 json）。';
+    return '排查建议：① 检查当前模型是否过小或遵循长结构协议不稳定（弱模型/部分中转易漏标签）；② 若 finish=length 说明输出被截断，请调高 max_tokens 或降低推理预算；③ 可在「接口与高级」尝试切换输出格式（支持原生 JSON Mode 时选 json_object 最稳，否则优先 xml，尽量避免纯文本 json）；④ 若多次重试后确认原文勉强可用、仅略微缺栏目或格式偏松，可开启「宽松解析模式」（在「接口与高级 → 导演输出格式」紧邻下方；注：开启后效果通常仍在，但前端上的评分、风险等部分面板字段可能解析不出来或显示缺失，且无法修复 length 截断或空回复）。';
 }
 
 export function redactLogSecret(raw) {

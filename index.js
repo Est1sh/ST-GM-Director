@@ -3182,6 +3182,7 @@ function mountFloatingModal() {
                                         <option value="json" ${cfg.responseFormat === 'json' ? 'selected' : ''}>JSON（提示模型输出，兼容面广）</option>
                                         <option value="json_object" ${cfg.responseFormat === 'json_object' ? 'selected' : ''}>JSON Object（接口强制合法 JSON，需服务端支持）</option>
                                     </select>
+                        <label style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:12px;" title="多次重试后若确认输出内容勉强可用、仅缺次要栏目或格式偏松可勾选；注：开启后正文效果通常仍在，但前端评分、风险等部分面板字段可能无法正常显示"><input type="checkbox" id="st-gmdp-lenient" ${cfg.lenientParsing ? 'checked' : ''} /> 宽松解析模式（开启后部分前端面板/评分可能显示不全）</label>
                                     <div class="st-gmdp-hint">JSON 只改变回包外壳，内部导演正文和细纲仍保留原有栏位检查。若接口不支持 JSON Object，选「JSON」即可。</div>
                                 </div>
                                 <div class="st-gmdp-field">
@@ -3351,7 +3352,6 @@ function mountFloatingModal() {
                                 <div class="st-gmdp-check-group">
                                     <div class="st-gmdp-check-group-title">① 导演输出体检 <span class="st-gmdp-check-group-sub">（只校验导演笔记，不改你的聊天消息）</span></div>
                                     <div class="st-gmdp-check-row">
-                                        <label title="你在「提示词预设」里大幅改了标签或标题后，勾这个可以防止校验反复报错"><input type="checkbox" id="st-gmdp-lenient" ${cfg.lenientParsing ? 'checked' : ''} /> 宽松解析模式（自改预设标签防报错）</label>
                                         <label title="检测导演笔记里是否误写了 HP/MP/SP/EXP/Lv 等游戏面板数值词"><input type="checkbox" id="st-gmdp-chk-panel" ${cfg.blockPanelStats ? 'checked' : ''} /> 禁面板数值词（HP/MP/Lv）</label>
                                         <label title="检测导演笔记里是否打破第四面墙写出“玩家 / <input> / 回合指令”，不会删改你的输入"><input type="checkbox" id="st-gmdp-chk-offscreen" ${cfg.blockOffscreenWords ? 'checked' : ''} /> 禁打破第四面墙（“玩家”/&lt;input&gt;）</label>
                                         <label title="提醒导演改用角色本名或 {{user}} 称呼你，不要直接写裸“主角”二字"><input type="checkbox" id="st-gmdp-chk-protag" ${cfg.blockBareProtag ? 'checked' : ''} /> 禁裸写“主角”（改叫本名或 {{user}}）</label>
