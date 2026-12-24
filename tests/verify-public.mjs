@@ -110,7 +110,7 @@ function test(name, fn) {
 test('static purity: manifest & namespace & zero private couplings', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
     assert.equal(manifest.author, 'Est1sh');
-    assert.equal(manifest.version, '1.6.2');
+    assert.equal(manifest.version, '1.6.3');
     assert.equal(APP_VERSION, manifest.version);
     assert.equal(fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim(), manifest.version);
     assert.equal(manifest.auto_update, true);
@@ -1341,7 +1341,7 @@ await (async () => {
     const { resolveBoundCharacterWorldbookNames, loadCharacterWorldbookBundle } = await import('../src/worldbook-reader.js');
     const { buildArchitectContextBundle, computeArchitectContextFingerprint } = await import('../src/context-builder.js');
     const { createBuiltinPresets, assemblePresetSystemPrompt, PRESET_SCHEMA_VERSION: v130Schema } = await import('../src/prompt-presets.js');
-    assert.equal(v130Schema, 9);
+    assert.equal(v130Schema, 10);
     const { extractTolerantXmlTag } = await import('../src/response-format.js');
     const stageATags = ['rebuild_verdict', 'appeal_score', 'dropoff_risk', 'director_audit', 'gm_director'];
     const strayAuditRaw = '<director_audit>5. 上一轮 <gm_director> 笔记在[2.]留了空壳。</director_audit><gm_director>[1.] A\n[2.] B [1/5]\n[3.] C\n[4.] D\n[5.] E\n[6.] F</gm_director>';
@@ -1588,6 +1588,28 @@ test('v1.6.2 onboarding tour module, selectors, default-off Stage B & stale guid
     }
     const cssSrc = fs.readFileSync(path.join(ROOT, 'style.css'), 'utf8');
     assert.ok(cssSrc.includes('.st-gmdp-tour-ring') && cssSrc.includes('.st-gmdp-tour-bubble.is-mobile'));
+});
+
+// v1.6.3 macro horizon, far-anchor registry in [3.], fragmented mystery & IP-free check
+test('v1.6.3 schema=10 three-tier world horizon, [3.] far-anchor registry & zero IP leaks', async () => {
+    const { createBuiltinPresets, assemblePresetSystemPrompt, PRESET_SCHEMA_VERSION: v } = await import('../src/prompt-presets.js');
+    assert.equal(v, 10);
+    const presets = createBuiltinPresets();
+    const full = presets.find(p => p.id === 'full_serialized');
+    const sweet = presets.find(p => p.id === 'slice_of_life_sweet');
+    const dark = presets.find(p => p.id === 'dark_realism');
+    const fullA = assemblePresetSystemPrompt(full, 'stageA');
+    const fullB = assemblePresetSystemPrompt(full, 'stageB');
+    const sweetA = assemblePresetSystemPrompt(sweet, 'stageA');
+    const darkA = assemblePresetSystemPrompt(dark, 'stageA');
+    assert.ok(fullA.includes('近景圈') && fullA.includes('远景圈') && fullA.includes('远端巨浪→眼前微痕'), 'full Stage A must define 3-tier horizon and ripple transfer');
+    assert.ok(fullA.includes('远方独立状态锚与新角色/新势力储备') && fullA.includes('预期合流引信') && fullA.includes('碎片化隐秘生态'), 'full Stage A must wire [3.] far-anchor registry, convergence fuse & fragmented mystery');
+    assert.ok(fullB.includes('远端巨浪→眼前一粒沙'), 'full Stage B must reference far-wave micro-traces');
+    assert.ok(sweetA.includes('远方新角色/来客轻锚'), 'sweet Stage A must include light far-guest anchor');
+    assert.ok(darkA.includes('近景/中景/远景三圈层') && darkA.includes('远方新角色/势力汇流锚'), 'dark Stage A must include 3-tier horizon & far-anchor registry');
+    for (const [label, text] of [['fullA', fullA], ['fullB', fullB], ['sweetA', sweetA], ['darkA', darkA]]) {
+        assert.ok(!/诡秘之主|贝克兰德|塔罗会/.test(text), `${label} must remain IP-free`);
+    }
 });
 
 for (const suite of ['api-regression.mjs', 'architect-regression.mjs']) {
