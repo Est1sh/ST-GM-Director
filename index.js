@@ -119,6 +119,8 @@ const DEFAULT_SETTINGS = Object.freeze({
     settingsVersion: 1,
     matchEditedSnapshots: false,
     enableMultiPov: true,
+    ignorePanelAndSkillMarkup: false,
+    stopBlueprintAtFormalCombat: false,
     responseFormat: 'xml',
     enabled: true,
     autoRunAfterTurn: true,
@@ -381,6 +383,8 @@ function buildSanitizedDiagnosticReport(ctx = getContext(), cfg = getSettings())
             lenientParsing: Boolean(cfg.lenientParsing),
             enableProseTelemetry: Boolean(cfg.enableProseTelemetry),
             enableMultiPov: cfg.enableMultiPov !== false,
+        ignorePanelAndSkillMarkup: cfg.ignorePanelAndSkillMarkup === true,
+        stopBlueprintAtFormalCombat: cfg.stopBlueprintAtFormalCombat === true,
         },
         injection: {
             position: cfg.injectPosition,
@@ -1306,7 +1310,7 @@ async function runDirector({ mode = 'auto', floorIndex = null } = {}) {
         bundle.scoreTrend = summarizeAppealScoreTrend(recentPrior);
         runtimeState.lastContextStats = bundle.stats || null;
 
-        const messages = buildDirectorUserMessages(bundle, { settings: cfg, preset }).map(m => ({
+        const messages = buildDirectorUserMessages(bundle, { settings: cfg, preset, mode: effectiveMode }).map(m => ({
             ...m,
             content: expandLiveMacros(m.content, ctx),
         }));
@@ -2714,7 +2718,8 @@ function mountFloatingModal() {
                             </details>
                             <div class="st-gmdp-btn-row st-gmdp-run-actions">
                                 <button type="button" class="st-gmdp-btn st-gmdp-btn-primary" id="st-gmdp-run-auto"><i class="fa-solid fa-play"></i> 重推当前楼</button>
-                                <button type="button" class="st-gmdp-btn" id="st-gmdp-run-rebuild"><i class="fa-solid fa-rotate"></i> 强制推倒重构</button>
+                                <button type="button" class="st-gmdp-btn" id="st-gmdp-run-skeptic" title="保留既有伏笔与大纲骨架，带读者质疑视角重新冷眼审视并如实打分"><i class="fa-solid fa-magnifying-glass-chart"></i> 质疑重审</button>
+                        <button type="button" class="st-gmdp-btn" id="st-gmdp-run-rebuild"><i class="fa-solid fa-rotate"></i> 强制推倒重构</button>
                                 <button type="button" class="st-gmdp-btn" id="st-gmdp-run-genesis"><i class="fa-solid fa-seedling"></i> 开局预推</button>
                                 <div class="st-gmdp-btn-row st-gmdp-utility">
                                     <button type="button" class="st-gmdp-btn" id="st-gmdp-err-open-logs" title="运行日志" aria-label="运行日志"><i class="fa-solid fa-terminal"></i></button>
@@ -3349,6 +3354,8 @@ function mountFloatingModal() {
                                         <label title="默认保留已编辑章节原来的评分与趋势；开启后，只有正文与评分时一致的章节才参与当前评分和后续走势"><input type="checkbox" id="st-gmdp-match-edited" ${cfg.matchEditedSnapshots ? 'checked' : ''} /> 严格匹配编辑后的正文（默认关闭）</label>
                                         <label title="用本地规则统计中文对话比例、感叹号、跑腿词等读感数据给导演参考；英文卡建议关闭"><input type="checkbox" id="st-gmdp-telemetry" ${cfg.enableProseTelemetry ? 'checked' : ''} /> 中文读感遥测（英文卡建议关）</label>
                                         <label title="允许 Stage A/B 在满足三道防滥用门槛时规划 &lt;camera&gt; 多视角切镜；关闭后全程锚定 {{user}} 单一主视角，不规划也不扣分"><input type="checkbox" id="st-gmdp-chk-multipov" ${cfg.enableMultiPov !== false ? 'checked' : ''} /> 启用多视角切镜规划（&lt;camera&gt;）</label>
+                        <label title="开启后 Stage A/B 将面板文字、<ruby>、CSS 卡片与技能特效符号视为合法视觉小说格式，不作为冗余或扣分项"><input type="checkbox" id="st-gmdp-chk-ignore-panels" ${cfg.ignorePanelAndSkillMarkup === true ? 'checked' : ''} /> 豁免面板文字与技能符号（视觉小说模式）</label>
+                        <label title="开启后 Stage B 遇到正式战斗/正式切磋/生死对决时须停在开战入口，禁预演胜负；非正式小摩擦不受限"><input type="checkbox" id="st-gmdp-chk-stop-combat" ${cfg.stopBlueprintAtFormalCombat === true ? 'checked' : ''} /> 细纲遇正式战斗自动停表（交由正文掷骰）</label>
                                     </div>
                                 </div>
                                 <div class="st-gmdp-check-group">
@@ -3639,6 +3646,8 @@ function mountFloatingModal() {
     });
     bindCheck('#st-gmdp-telemetry', 'enableProseTelemetry');
     bindCheck('#st-gmdp-chk-multipov', 'enableMultiPov');
+    bindCheck('#st-gmdp-chk-ignore-panels', 'ignorePanelAndSkillMarkup');
+    bindCheck('#st-gmdp-chk-stop-combat', 'stopBlueprintAtFormalCombat');
     bindCheck('#st-gmdp-wi', 'includeCharacterWorldbook');
     bindCheck('#st-gmdp-ejs', 'wiRenderEjs');
     bindCheck('#st-gmdp-skip-mvu', 'skipMvuUpdateEntries');
@@ -4035,6 +4044,7 @@ function mountFloatingModal() {
 
     // Overview actions
     bd.querySelector('#st-gmdp-run-auto')?.addEventListener('click', () => { void runDirector({ mode: 'auto' }); });
+    bd.querySelector('#st-gmdp-run-skeptic')?.addEventListener('click', () => { void runDirector({ mode: 'skeptic_audit' }); });
     bd.querySelector('#st-gmdp-run-rebuild')?.addEventListener('click', () => { void runDirector({ mode: 'rebuild' }); });
     bd.querySelector('#st-gmdp-run-genesis')?.addEventListener('click', () => { void runDirector({ mode: 'genesis' }); });
     bd.querySelector('#st-gmdp-clear-chat')?.addEventListener('click', async () => {

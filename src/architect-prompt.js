@@ -80,6 +80,8 @@ export function buildArchitectUserMessages(contextBundle = {}, { settings = {}, 
     const isJson = responseFormat !== 'xml';
     let systemPrompt = isAutopilot ? `${baseSystemPrompt}\n${AUTOPILOT_STAGE_B_OVERRIDE}` : baseSystemPrompt;
     if (settings.enableMultiPov === false) systemPrompt = `${systemPrompt}\n${MULTI_POV_OFF_STAGE_B_OVERRIDE}`;
+    if (settings.ignorePanelAndSkillMarkup === true) systemPrompt = `${systemPrompt}\n- 【视觉小说格式豁免（用户已启用）】：允许正文配套面板文字、<ruby> 与技能特效符号，不计入冗余噪音。`;
+    if (settings.stopBlueprintAtFormalCombat === true) systemPrompt = `${systemPrompt}\n- 【正式战斗停表门禁（用户已启用）】：一旦剧情进入**正式战斗 / 正式切磋 / 生死决战 / 需按回合检定的严肃对决**，细纲必须停在“战斗触发 / 双方拉开阵势”的入口，**严禁在细纲里预演或模拟完整战斗过程与胜负结果**，留待正文与下一回合战斗面板/骰子实算；但**非正式小摩擦/突发短冲突**（如被推搡、突然暴起反手打回一下、未升级为死斗的零星过招）无需停表，可正常在细纲内推演收束。`;
     if (isJson) systemPrompt = scrubXmlForJsonPrompt(systemPrompt);
     const formatInstruction = buildResponseFormatInstruction('B', responseFormat);
 

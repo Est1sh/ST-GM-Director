@@ -64,7 +64,7 @@ export const MULTI_POV_OFF_STAGE_A_OVERRIDE = [
     '- 前文关于 NPC 独立生活、正事日程、主动行为、三层钩子、零剧透与反重复的要求依然全部有效。',
 ].join('\n');
 
-export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, preset = null } = {}) {
+export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, preset = null, mode = '' } = {}) {
     const activePreset = preset || getActivePromptPreset(settings);
     const baseSystemPrompt = assemblePresetSystemPrompt(activePreset, 'stageA');
     const isAutopilot = settings.narrativeMode === 'autopilot';
@@ -72,6 +72,7 @@ export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, p
     const isJson = responseFormat !== 'xml';
     let systemPrompt = isAutopilot ? `${baseSystemPrompt}\n${AUTOPILOT_STAGE_A_OVERRIDE}` : baseSystemPrompt;
     if (settings.enableMultiPov === false) systemPrompt = `${systemPrompt}\n${MULTI_POV_OFF_STAGE_A_OVERRIDE}`;
+    if (settings.ignorePanelAndSkillMarkup === true) systemPrompt = `${systemPrompt}\n- 【视觉小说格式豁免（用户已启用）】：正文内合法出现的面板文字、结构化卡片（如 <action_info> / <char_info> / <item_info> / <task_info>）、<ruby> 注音、CSS 美化块及技能特效符号均属既定表现格式，严禁当作冗余噪音、游戏味出戏或扣分项。`;
     if (isJson) systemPrompt = scrubXmlForJsonPrompt(systemPrompt);
     const formatInstruction = buildResponseFormatInstruction('A', responseFormat);
 
@@ -122,6 +123,12 @@ export function buildDirectorUserMessages(contextBundle = {}, { settings = {}, p
             : '';
         sections.push(
             `【追更评分连续下滑诊断｜分数照实记录，不得抬分】近期已评楼层呈 ${scoreTrace || '连续下滑'}（连续下滑 ${scoreTrend.declineSteps} 次，共 ${scoreTrend.delta} 分）。先检查宏观规划、近景焦点、线索派发与实际正文读感之间的错位，找出最能解释下降的结构原因；分别标记本卷方向需调整的部分与 Stage B 应结合下一次真实输入执行的宽方向。只给卷级目标、因果条件、兑现窗口和风险，不给下一章固定场景、角色动作或结果；尊重未来输入与正文自然改道，不虚报分数改善。`,
+        );
+    }
+    const effectiveRunMode = mode || contextBundle.mode || '';
+    if (effectiveRunMode === 'skeptic_audit') {
+        sections.push(
+            '【质疑重审模式 · 保留既有伏笔与大纲骨架】：用户（读者）当前对近期成稿的追更质感或人物塑造存疑。**本轮严禁沿用上一轮的高分或 KEEP_EVOLVE 惯性，放下护短心态，以零情面重新冷眼审视正文**（重点核查：常驻角色是否干瘪工具化、关系进度是否低好感秒熟或无因果跳步、剧情是否套路平淡或强行顺风）；但**务必保留既有已埋设的伏笔、世界底牌与主线大纲骨架，不要像 FULL_REBUILD 那样推倒重写整卷或与前文脱节**。若确有明显短板，必须如实降分并把保留既有伏笔前提下的具体纠偏方向写清（供 Stage B 在下一章精准补血）。',
         );
     }
     if (contextBundle.cardSummary) {
